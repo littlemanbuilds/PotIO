@@ -15,8 +15,7 @@
  *    0.0 = calibrated center
  *   +1.0 = right side of calibrated travel
  *
- * A separate control layer, such as SteerCore or your vehicle project, decides
- * what to do with that input.
+ * The consuming application decides whether and how to use the input.
  */
 
 #include <PotIO.h>
@@ -33,11 +32,11 @@ const int kPotPin = 4;
 const int kPotPin = A0;
 #endif
 
-#if defined(ARDUINO_ARCH_ESP32)
-static const PotCalib kExampleSteeringCalib{200, 2048, 3900};
-#else
-static const PotCalib kExampleSteeringCalib{50, 512, 975};
-#endif
+// Use the wiring in example 01. Replace these defaults with the PotCalib line
+// from example 02 and, optionally, measured electrical bounds around that travel.
+// Strict mode reports CalibrationInvalid until measured calibration is supplied.
+static const PotCalib steeringCalibration{};
+static const RawBounds steeringBounds{};
 
 using SteeringPot = LinearPot<ArduinoAnalogRead,
                                      EMAFilter,
@@ -47,21 +46,13 @@ using SteeringPot = LinearPot<ArduinoAnalogRead,
 static SteeringPot makeSteeringPot()
 {
     SteeringPot::Config cfg;
-    cfg.reader = ArduinoAnalogRead(kPotPin);
-
-    // Replace this with values from 02_PotCalibration for your own hardware.
-    // The example constants are board-family friendly guesses, not exact
-    // steering values.
-    cfg.calib = kExampleSteeringCalib;
-
-    // Illustrative electrical envelope, separate from calibrated travel.
-    // Replace these bounds with measured hardware values plus suitable margin.
-    // They cannot detect every wiring fault or grant permission to actuate.
-#if defined(ARDUINO_ARCH_ESP32)
-    cfg.raw_bounds = RawBounds{100u, 4000u};
-#else
-    cfg.raw_bounds = RawBounds{25u, 1000u};
-#endif
+    cfg.reader = ArduinoAnalogRead(kPotPin, 11);
+    cfg.calib = steeringCalibration;
+    cfg.calibration_policy = CalibrationPolicy::RequireValid;
+    // Bounds screen raw readings before mapping. For example, with measured
+    // travel of 200–3900 counts, explicitly chosen bounds of 100–4000 allow
+    // for margin. A wiring fault can still produce a reading in range.
+    cfg.raw_bounds = steeringBounds;
 
     // A little smoothing removes ADC twitch without hiding the live input.
     cfg.filter.alpha = 0.12f;
@@ -80,45 +71,59 @@ static int toDisplayPercent(float centered)
 }
 
 static SteeringPot steering = makeSteeringPot();
-static JitterStats jitter{};
+static RollingJitterStats<50> jitter;
+static bool measuringJitter = false;
 
 void setup()
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+#endif
     Serial.begin(115200);
     delay(100);
 
     Serial.println();
     Serial.println("PotIO 07 - Steering-style input");
-    Serial.println("PotIO measures the input. It does not drive the steering motor.");
+    Serial.println("Paste measured calibration from example 02 before reading steering input.");
+    Serial.println("Hold the pot still and send j for a 50-sample raw jitter measurement.");
 }
 
 void loop()
 {
+    if (Serial.available() > 0 && Serial.read() == 'j')
+    {
+        jitter.reset();
+        measuringJitter = true;
+    }
+
     steering.update();
     const auto s = steering.state();
     if (!s.status.valid)
     {
-        Serial.println("sample invalid - steering input unavailable");
+        if (measuringJitter)
+            Serial.println("Jitter measurement interrupted. Hold still and send j to retry.");
+        measuringJitter = false;
+        Serial.print("Input unavailable. Error code: ");
+        Serial.println(static_cast<int>(s.status.error));
         delay(20);
         return;
     }
 
-    // JitterStats watches the raw ADC movement and helps estimate a sensible
-    // deadzone. It is a measuring aid, not an automatic tuning system.
-    const uint16_t rawCounts = static_cast<uint16_t>((s.raw01 * static_cast<float>(steering.fullScale())) + 0.5f);
-    jitter.observe(rawCounts);
-
-    const float suggestedDeadzone =
-        suggest_deadzone_from_jitter(jitter.peak_to_peak(),
-                                            static_cast<uint16_t>(steering.fullScale()),
-                                            5);
+    if (measuringJitter)
+    {
+        jitter.observe(s.raw);
+        if (jitter.full())
+        {
+            measuringJitter = false;
+            Serial.print("Stationary peak-to-peak ADC counts: ");
+            Serial.println(jitter.peak_to_peak());
+        }
+    }
 
     Serial.print("centered=");
     Serial.print(s.centered, 3);
     Serial.print("  display_percent=");
-    Serial.print(toDisplayPercent(s.centered));
-    Serial.print("  suggested_deadzone=");
-    Serial.println(suggestedDeadzone, 3);
+    Serial.println(toDisplayPercent(s.centered));
 
     delay(20);
 }

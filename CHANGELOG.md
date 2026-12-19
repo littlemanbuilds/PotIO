@@ -2,6 +2,27 @@
 
 All notable PotIO changes are documented here.
 
+## [2.0.0] - Unreleased
+
+### Changed
+
+- Strict calibration now requires supplied coordinates. Permissive mode reports missing or invalid calibration and maps from the reader's declared range. This also applies to the uncalibrated millivolt factory.
+- Millivolt readers use the application's common ADC attenuation. The legacy millivolt factory argument remains accepted for source compatibility. Raw factories defer per-pin setup to the first read.
+- Changing configuration or the time source expires the current frame. Changing the clock or calibration on a seeded `ContinuousPot` requires explicit resynchronization or a full reset.
+- `PotCalib` records whether calibration was supplied. Linear and joystick frames and configurations have new members. Rebuild consumers and migrate persisted data using the original field schema.
+
+### Added
+
+- Exact accepted raw counts on linear and joystick frames, axis inversion, a scaled linear deadzone, and a joystick `input_neutral` flag taken before filtering and slew limiting.
+- A v1.2.0 migration guide, a practical `AnalogStick` example, and scoped ESP32-S3 bench qualification results.
+
+### Fixed
+
+- `ContinuousPot` counts crossings from the same signed phase step used for plausibility checks. The legacy `wrap_hyst` setting stays validated for compatibility. Failed processing retains the last accepted tracking state, nonzero displacement at equal timestamps is rejected, and both signed counter limits are checked before addition.
+- Circular joystick modes preserve circular published geometry within each axis's permitted slew step.
+- `ArduinoAnalogRead` reports reader failure on non-Arduino hosts. A real zero sample remains valid when acquisition succeeds.
+- Reader range checks respect both `int` and `uint16_t`, including narrower-`int` Arduino targets.
+
 ## [1.2.0] - 2026-11-27
 
 ### Added

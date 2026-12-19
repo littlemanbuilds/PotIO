@@ -61,9 +61,9 @@ static_assert(std::is_trivially_copyable<FrameStepped::State>::value, "SteppedPo
 static void test_version_macros()
 {
     MiniTest::begin("version macros expose PotIO package version");
-    CHECK(std::strcmp(POTIO_VERSION, "1.2.0") == 0);
-    CHECK(POTIO_VERSION_MAJOR == 1);
-    CHECK(POTIO_VERSION_MINOR == 2);
+    CHECK(std::strcmp(POTIO_VERSION, "2.0.0") == 0);
+    CHECK(POTIO_VERSION_MAJOR == 2);
+    CHECK(POTIO_VERSION_MINOR == 0);
     CHECK(POTIO_VERSION_PATCH == 0);
 }
 
@@ -1071,6 +1071,450 @@ static void test_stepped_raw_plausibility()
     CHECK_NEAR(pot.state().v01, 0.625, 1e-6);
 }
 
+namespace
+{
+using namespace PotIO;
+
+struct ThousandCountReader
+{
+    static constexpr int kFullScale = 1000;
+    int *raw{nullptr};
+    int operator()() const noexcept { return *raw; }
+};
+
+struct StatefulShaper
+{
+    unsigned calls{0};
+    bool *reject{nullptr};
+    float operator()(float input) noexcept
+    {
+        ++calls;
+        if (*reject)
+            return std::numeric_limits<float>::quiet_NaN();
+        return input * (0.25f * static_cast<float>(calls));
+    }
+};
+
+struct RejectingRate
+{
+    bool *reject{nullptr};
+    float operator()(float, float target, float) const noexcept
+    {
+        return *reject ? std::numeric_limits<float>::quiet_NaN() : target;
+    }
+};
+
+struct ReadOnlyFilter
+{
+    const float alpha{0.25f};
+    float operator()(float previous, float input) const noexcept
+    {
+        return previous + alpha * (input - previous);
+    }
+};
+
+using Cyclic = ContinuousPot<ThousandCountReader, NoFilter, NoRateLimit, ShapeIdentity>;
+
+void test_cyclic_displacement()
+{
+    MiniTest::begin("cyclic wrap count follows signed displacement at every allowed edge setting");
+    int raw = 900;
+    Cyclic::Config cfg;
+    cfg.reader.raw = &raw;
+    cfg.calib = PotCalib{0, 500, 1000};
+    for (const float edge : {0.f, 0.05f, 0.1f, 0.45f})
+    {
+        cfg.wrap_hyst = edge;
+        Cyclic pot(cfg);
+        raw = 900;
+        pot.update(100u);
+        raw = 100;
+        pot.update(130u);
+        CHECK(pot.valid() && pot.state().turns == 1);
+        CHECK_NEAR(pot.angleUnwrappedDeg(), 396.f, 1e-4);
+        raw = 900;
+        pot.update(160u);
+        CHECK(pot.valid() && pot.state().turns == 0);
+
+        pot.resynchronizeTurns();
+        raw = 560;
+        pot.update(170u);
+        raw = 440;
+        pot.update(190u);
+        CHECK(pot.valid() && pot.state().turns == 0);
+        raw = 560;
+        pot.update(210u);
+        CHECK(pot.valid() && pot.state().turns == 0);
+
+        pot.resynchronizeTurns();
+        raw = 999;
+        pot.update(220u);
+        for (uint32_t t = 221; t < 229; ++t)
+        {
+            raw = (t % 2u != 0u) ? 1 : 999;
+            pot.update(t);
+            CHECK(pot.valid() && pot.state().turns == (raw == 1 ? 1 : 0));
+        }
+    }
+
+    Cyclic repeated(cfg);
+    raw = 900;
+    repeated.update(1u);
+    uint32_t now = 1u;
+    for (int turn = 1; turn <= 3; ++turn)
+    {
+        for (const int count : {100, 300, 500, 700, 900})
+        {
+            raw = count;
+            now += raw % 300 == 0 ? 45u : 32u;
+            repeated.update(now);
+            CHECK(repeated.valid() && repeated.state().turns == turn);
+        }
+    }
+    for (int turn = 2; turn >= 0; --turn)
+    {
+        for (const int count : {700, 500, 300, 100, 900})
+        {
+            raw = count;
+            now += 35u;
+            repeated.update(now);
+            CHECK(repeated.valid());
+        }
+        CHECK(repeated.state().turns == turn);
+    }
+}
+
+void test_cyclic_time_and_capacity()
+{
+    MiniTest::begin("cyclic velocity uses accepted timestamps and rejects counter overflow in both directions");
+    int raw = 200;
+    Cyclic::Config cfg;
+    cfg.reader.raw = &raw;
+    cfg.calib = PotCalib{0, 500, 1000};
+    Cyclic pot(cfg);
+    pot.update(100u, 0.f);
+    pot.update(100u, 0.f);
+    CHECK(pot.valid());
+    raw = 600;
+    pot.update(100u, 0.f);
+    CHECK(!pot.valid() && !pot.turnsValid());
+    CHECK(pot.state().status.error == ReadError::Discontinuity);
+    CHECK(pot.state().raw == 200u);
+
+    pot.resynchronizeTurns();
+    raw = 980;
+    pot.update(UINT32_MAX - 5u, 0.f);
+    raw = -1;
+    pot.update(UINT32_MAX - 2u, 0.001f);
+    CHECK(pot.state().status.error == ReadError::ReaderFailure && pot.turnsValid());
+    raw = 20;
+    pot.update(4u, -0.001f);
+    CHECK(pot.state().status.error == ReadError::InvalidTiming && pot.turnsValid());
+    pot.update(4u, 0.f);
+    CHECK(pot.valid() && pot.state().turns == 1);
+    raw = 24;
+    pot.update(5u);
+    CHECK(pot.valid() && pot.state().turns == 1);
+
+    for (const int32_t boundary : {INT32_MIN, INT32_MAX})
+    {
+        pot.resynchronizeTurns(boundary);
+        raw = (boundary == INT32_MAX) ? 980 : 20;
+        pot.update(100u, 0.01f);
+        const auto good = pot.frame();
+        CHECK(good.status.valid);
+        raw = 1000 - raw;
+        pot.update(110u, 0.01f);
+        CHECK(!pot.valid() && !pot.turnsValid());
+        CHECK(pot.state().status.error == ReadError::Discontinuity);
+        CHECK(pot.state().turns == boundary);
+        CHECK(pot.state().status.sequence == good.status.sequence);
+        CHECK(pot.state().status.sample_ms == good.status.sample_ms);
+        CHECK(pot.state().raw == good.raw);
+
+        pot.resynchronizeTurns(boundary);
+        pot.update(120u, 0.01f);
+        raw = 1000 - raw;
+        pot.update(130u, 0.01f);
+        CHECK(pot.valid() && pot.state().turns == (boundary == INT32_MAX ? boundary - 1 : boundary + 1));
+    }
+
+    cfg.max_phase_delta = 0.5f;
+    Cyclic ambiguous(cfg);
+    raw = 250;
+    ambiguous.update(100u);
+    raw = 750;
+    ambiguous.update(150u);
+    CHECK(ambiguous.state().status.error == ReadError::Discontinuity);
+}
+
+void test_cyclic_transaction()
+{
+    MiniTest::begin("a rejected crossing preserves tracking and policy state even on a late failure");
+    int raw = 980;
+    bool reject = false;
+    bool rejectRate = false;
+    using Pot = ContinuousPot<ThousandCountReader, NoFilter, RejectingRate, StatefulShaper>;
+    Pot::Config cfg;
+    cfg.reader.raw = &raw;
+    cfg.shape.reject = &reject;
+    cfg.rate.reject = &rejectRate;
+    cfg.calib = PotCalib{0, 500, 1000};
+    Pot pot(cfg);
+    pot.update(100u);
+    const auto good = pot.frame();
+    const float angle = pot.degrees_raw();
+    raw = 20;
+    reject = true;
+    pot.update(110u);
+    CHECK(!pot.valid() && pot.turnsValid());
+    CHECK(pot.state().turns == 0 && pot.turns_raw() == 0.f);
+    CHECK(pot.degrees_raw() == angle);
+    CHECK(pot.state().status.sequence == good.status.sequence && pot.state().status.sample_ms == 100u);
+    reject = false;
+    pot.update(120u);
+    CHECK(pot.valid() && pot.state().turns == 1);
+    CHECK_NEAR(pot.state().centered, -0.48f, 1e-6);
+
+    raw = 980;
+    rejectRate = true;
+    pot.update(130u);
+    CHECK(pot.state().status.error == ReadError::InvalidConfiguration && pot.turnsValid());
+    CHECK(pot.state().status.sample_ms == 120u && pot.state().turns == 1 && pot.turns_raw() == 1.f);
+    rejectRate = false;
+    pot.update(140u);
+    CHECK(pot.valid() && pot.state().turns == 0);
+    CHECK_NEAR(pot.state().centered, 0.72f, 1e-6);
+}
+
+template <typename Device>
+void check_explicit_calibration(typename Device::Config cfg, PotCalib &calib)
+{
+    cfg.calibration_policy = CalibrationPolicy::RequireValid;
+    cfg.calib = calib;
+    Device pot(cfg);
+    pot.update(1u);
+    CHECK(pot.state().status.error == ReadError::CalibrationInvalid);
+    constexpr uint16_t fullScale = POTIO_DEFAULT_FULLSCALE;
+    cfg.calib = PotCalib{0u, fullScale / 2u, fullScale};
+    pot.setConfig(cfg);
+    pot.update(2u);
+    CHECK(pot.valid() && pot.state().status.calibration_valid);
+}
+
+void test_explicit_calibration()
+{
+    MiniTest::begin("default coordinates alone cannot satisfy strict calibration on any device");
+    using Reader = FixedRangeReader<POTIO_DEFAULT_FULLSCALE, POTIO_DEFAULT_FULLSCALE / 2>;
+    PotCalib assumed;
+    CHECK(assumed.valid_centered_for(POTIO_DEFAULT_FULLSCALE) && !assumed.supplied());
+    check_explicit_calibration<LinearPot<Reader>>({}, assumed);
+    check_explicit_calibration<ContinuousPot<Reader>>({}, assumed);
+    check_explicit_calibration<SteppedPot<5u, Reader>>({}, assumed);
+
+    Joystick2D<Reader, Reader>::Config cfg;
+    cfg.calibration_policy = CalibrationPolicy::RequireValid;
+    cfg.calX = PotCalib{1u, assumed.center, assumed.max};
+    Joystick2D<Reader, Reader> joy(cfg);
+    joy.update(1u);
+    CHECK(joy.state().status.error == ReadError::CalibrationInvalid);
+    cfg.calY.min = 1u;
+    joy.setConfig(cfg);
+    joy.update(2u);
+    CHECK(joy.valid() && joy.state().status.calibration_valid);
+
+    LinearPot<Reader>::Config guarded;
+    guarded.raw_bounds = RawBounds{100u, uint32_t(assumed.max - 100u)};
+    LinearPot<Reader> permissive(guarded);
+    permissive.update(1u);
+    CHECK(permissive.valid() && !permissive.state().status.calibration_valid);
+    CHECK(permissive.state().status.quality == QualityCalibrationFallback);
+
+    auto host = makePotAnalog(1u);
+    host.update(1u);
+    CHECK(!host.valid() && !host.state().status.has_value);
+    CHECK(host.state().status.error == ReadError::ReaderFailure);
+}
+
+void test_published_joystick_geometry()
+{
+    MiniTest::begin("circular output geometry preserves independent processing across rapid transitions");
+    using Joy = Joystick2D<ThousandCountReader, ThousandCountReader>;
+    int x = 500;
+    int y = 1000;
+    Joy::Config cfg;
+    cfg.readX.raw = &x;
+    cfg.readY.raw = &y;
+    cfg.calX = cfg.calY = PotCalib{0, 500, 1000};
+    cfg.deadzone = Deadzone::None;
+    cfg.fx.alpha = 1.f;
+    cfg.fy.alpha = 0.1f;
+    for (const auto geometry : {JoystickGeometry::Square, JoystickGeometry::MagnitudeClamp, JoystickGeometry::SquareToCircle})
+    {
+        cfg.geometry = geometry;
+        Joy stick(cfg);
+        x = 500;
+        y = 1000;
+        stick.update(100u);
+        x = 1000;
+        y = 500;
+        stick.update(110u);
+        const auto &s = stick.state();
+        CHECK(s.status.valid && s.raw_x == 1000u && s.raw_y == 500u);
+        const auto length = std::hypot(s.x, s.y);
+        if (geometry == JoystickGeometry::Square)
+            CHECK_NEAR(length, std::hypot(1.f, 0.9f), 1e-6);
+        else
+            CHECK_NEAR(length, 1.f, 1e-6);
+        CHECK_NEAR(s.mag, 1.f, 1e-6);
+        CHECK_NEAR(std::tan(s.angle), 0.9f, 1e-6);
+        x = 500;
+        stick.update(120u);
+        CHECK(s.input_neutral && s.raw_x == 500u && s.raw_y == 500u);
+        CHECK_NEAR(s.y, 0.81f, 1e-6);
+    }
+}
+
+void test_circular_geometry_preserves_slew()
+{
+    MiniTest::begin("circular output shortens a step without moving a held axis");
+    using Joy = Joystick2D<ThousandCountReader, ThousandCountReader, NoFilter, NoFilter, SlewRate, SlewRate>;
+    int x = 900;
+    int y = 500;
+    Joy::Config cfg;
+    cfg.readX.raw = &x;
+    cfg.readY.raw = &y;
+    cfg.calX = cfg.calY = PotCalib{0, 500, 1000};
+    cfg.deadzone = Deadzone::None;
+    cfg.rx.units_per_s = 0.f;
+    cfg.ry.units_per_s = 10.f;
+    for (const auto geometry : {JoystickGeometry::MagnitudeClamp, JoystickGeometry::SquareToCircle})
+    {
+        cfg.geometry = geometry;
+        Joy stick(cfg);
+        x = 900;
+        y = 500;
+        stick.update(100u);
+        const auto initial = stick.frame();
+        CHECK_NEAR(initial.x, 0.8f, 1e-6);
+        x = 500;
+        y = 1000;
+        stick.update(200u);
+        CHECK(stick.valid() && stick.state().x == initial.x);
+        CHECK_NEAR(stick.state().y, 0.6f, 1e-6);
+        CHECK_NEAR(stick.state().mag, 1.f, 1e-6);
+
+        cfg.rx.units_per_s = 1.f;
+        stick.setConfig(cfg);
+        const auto previous = stick.frame();
+        stick.update(300u);
+        CHECK(stick.valid() && stick.state().x < previous.x && stick.state().y > previous.y);
+        CHECK(std::fabs(stick.state().x - previous.x) <= 0.100001f);
+        CHECK(std::hypot(stick.state().x, stick.state().y) <= 1.000001f);
+        cfg.rx.units_per_s = 0.f;
+    }
+}
+
+uint32_t replacement_clock() noexcept { return 6000u; }
+
+void test_reconfiguration_and_linear_diagnostics()
+{
+    MiniTest::begin("reconfiguration expires old frames and preserves accepted acquisition identity");
+    int raw = 900;
+    int secondRaw = 500;
+    LinearPot<ThousandCountReader, NoFilter>::Config cfg;
+    cfg.reader.raw = &raw;
+    cfg.calib = PotCalib{100, 500, 900};
+    LinearPot<ThousandCountReader, NoFilter> pot(cfg);
+    pot.update(10u);
+    CHECK(pot.state().raw == 900u && pot.centered() == 1.f);
+
+    cfg.invert = true;
+    cfg.deadzone_size = 0.2f;
+    cfg.reader.raw = &secondRaw;
+    pot.setConfig(cfg);
+    CHECK(!pot.valid() && pot.state().status.has_value);
+    CHECK(pot.state().status.error == ReadError::NoSample);
+    CHECK(pot.state().status.sequence == 1u && pot.state().status.sample_ms == 10u);
+    CHECK(pot.state().raw == 900u && pot.centered() == 1.f);
+    secondRaw = 540;
+    pot.setTimeSource(replacement_clock);
+    pot.update();
+    CHECK(pot.valid() && pot.state().status.sequence == 2u);
+    CHECK(pot.state().raw == 540u && pot.centered() == 0.f);
+    secondRaw = 900;
+    pot.update(6010u);
+    CHECK(pot.valid() && pot.centered() == -1.f);
+}
+
+void test_cyclic_clock_replacement()
+{
+    MiniTest::begin("changing clocks or calibration cannot restore an unreferenced turn count");
+    int raw = 980;
+    Cyclic::Config cfg;
+    cfg.reader.raw = &raw;
+    cfg.calib = PotCalib{0, 500, 1000};
+    Cyclic pot(cfg);
+    pot.resynchronizeTurns(4);
+    pot.update(10u);
+    CHECK(pot.valid() && pot.turnsValid());
+
+    pot.setTimeSource(replacement_clock);
+    CHECK(pot.state().status.error == ReadError::NoSample && !pot.turnsValid());
+    CHECK(pot.state().turns == 4 && pot.state().status.sample_ms == 10u);
+    raw = 20;
+    pot.update();
+    CHECK(pot.state().status.error == ReadError::Discontinuity && !pot.turnsValid());
+    CHECK(pot.state().turns == 4 && pot.state().raw == 980u);
+    CHECK(pot.state().status.sample_ms == 10u && pot.state().status.sequence == 1u);
+
+    cfg.calib = PotCalib{0, 490, 990};
+    pot.setConfig(cfg);
+    pot.update(6010u);
+    CHECK(pot.state().status.error == ReadError::Discontinuity && !pot.turnsValid());
+    CHECK(pot.state().turns == 4 && pot.state().status.sample_ms == 10u);
+    pot.setTimeSource(nullptr);
+    pot.update(6100u);
+    CHECK(pot.state().status.error == ReadError::Discontinuity && !pot.turnsValid());
+    CHECK(pot.state().turns == 4 && pot.state().status.sample_ms == 10u);
+
+    pot.resynchronizeTurns(5);
+    pot.update(6110u);
+    CHECK(pot.valid() && pot.turnsValid() && pot.state().turns == 5);
+    CHECK(pot.state().raw == 20u && pot.state().status.sample_ms == 6110u);
+
+    Cyclic fresh(cfg);
+    fresh.setTimeSource(replacement_clock);
+    fresh.update();
+    CHECK(fresh.valid() && fresh.turnsValid() && fresh.state().status.sample_ms == 6000u);
+
+    cfg.calib = PotCalib{0, 500, 1000};
+    fresh.setConfig(cfg);
+    raw = 980;
+    fresh.update(6010u);
+    CHECK(fresh.state().status.error == ReadError::Discontinuity && !fresh.turnsValid());
+    CHECK(fresh.state().status.sample_ms == 6000u && fresh.state().raw == 20u);
+    fresh.setConfig(cfg, true);
+    fresh.update(6020u);
+    CHECK(fresh.valid() && fresh.turnsValid() && fresh.state().status.sequence == 1u);
+}
+
+void test_copy_constructible_policy()
+{
+    MiniTest::begin("a custom policy can be copy constructible without being assignable");
+    int raw = 500;
+    LinearPot<ThousandCountReader, ReadOnlyFilter>::Config cfg;
+    cfg.reader.raw = &raw;
+    cfg.calib = PotCalib{0, 500, 1000};
+    LinearPot<ThousandCountReader, ReadOnlyFilter> pot(cfg);
+    pot.update(10u);
+    raw = 1000;
+    pot.update(20u);
+    CHECK(pot.valid());
+    CHECK_NEAR(pot.centered(), 0.25f, 1e-6);
+}
+}
+
 int main()
 {
     test_raw_bounds_contract();
@@ -1107,6 +1551,15 @@ int main()
     test_stepped_hysteresis();
     test_rolling_jitter_forgets_old_outlier();
     test_wrap_safe_dt();
+    test_cyclic_displacement();
+    test_cyclic_time_and_capacity();
+    test_cyclic_transaction();
+    test_explicit_calibration();
+    test_published_joystick_geometry();
+    test_circular_geometry_preserves_slew();
+    test_reconfiguration_and_linear_diagnostics();
+    test_cyclic_clock_replacement();
+    test_copy_constructible_policy();
 
     std::printf("PASS: %d tests / %d assertions\n", MiniTest::tests, MiniTest::assertions);
     return 0;

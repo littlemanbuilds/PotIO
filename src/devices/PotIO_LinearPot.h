@@ -49,6 +49,8 @@ namespace PotIO
             Rate rate{};                                                                ///< Rate limiter instance.
             Shaper shape{};                                                             ///< Response shaper.
             RawBounds raw_bounds{}; ///< Optional inclusive raw plausibility envelope.
+            bool invert{false};     ///< Reverse calibrated direction.
+            float deadzone_size{0.f}; ///< Centered deadzone in [0,0.95]; rescale the remaining travel.
         };
 
         /** @brief Public state produced by update(). */
@@ -59,6 +61,7 @@ namespace PotIO
             float centered{0.f};   ///< Latest retained final value in [-1,1].
             uint32_t t_ms{0};      ///< Timestamp of the latest update attempt.
             SampleStatus status{}; ///< Validity, acquisition time, sequence, and quality.
+            uint16_t raw{0};       ///< Exact reading used for the retained frame.
         };
 
         using Frame = State; ///< POD-style latest-state frame.
@@ -80,7 +83,14 @@ namespace PotIO
          *
          * @param fn Millisecond clock, or nullptr for Arduino millis() (zero on a host).
          */
-        void setTimeSource(TimeFn fn) noexcept { time_fn_ = fn; }
+        void setTimeSource(TimeFn fn) noexcept
+        {
+            if (time_fn_ == fn)
+                return;
+            time_fn_ = fn;
+            dt_ = detail::DtState{};
+            detail::mark_failure(st_.status, ReadError::NoSample, false, QualityNone);
+        }
 
         /** @brief Update using the configured/default time source. */
         void update() noexcept { update(detail::time_now_ms(time_fn_)); }
@@ -135,8 +145,13 @@ namespace PotIO
             // Keep each processing stage independent. The filter owns filtered
             // history; the rate limiter owns only the final output history.
             const float raw01 = adc_full_scale_inv_ * static_cast<float>(sample.raw);
-            const float v01 = detail::map_raw_to_01(sample.raw, cfg_.calib, adc_full_scale_, calibration_ok);
-            const float shaped = cfg_.shape(detail::to_centered(v01));
+            const float mapped = detail::map_raw_to_01(sample.raw, cfg_.calib, adc_full_scale_, calibration_ok);
+            const float v01 = cfg_.invert ? 1.f - mapped : mapped;
+            const float centered = detail::to_centered(v01);
+            detail::PolicyTrial<Shaper> shape(cfg_.shape);
+            detail::PolicyTrial<Filter> filter(cfg_.filter);
+            detail::PolicyTrial<Rate> rate(cfg_.rate);
+            const float shaped = shape.value()(detail::axial_deadzone(centered, cfg_.deadzone_size, true));
             if (!detail::finite_float(shaped))
             {
                 fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
@@ -147,13 +162,13 @@ namespace PotIO
             float output = shaped;
             if (has_processing_sample_)
             {
-                filtered = cfg_.filter(filtered_centered_, shaped);
+                filtered = filter.value()(filtered_centered_, shaped);
                 if (!detail::finite_float(filtered))
                 {
                     fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
                     return;
                 }
-                output = cfg_.rate(st_.centered, filtered, dt_s);
+                output = rate.value()(st_.centered, filtered, dt_s);
                 if (!detail::finite_float(output))
                 {
                     fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
@@ -161,10 +176,14 @@ namespace PotIO
                 }
             }
 
+            shape.commit();
+            filter.commit();
+            rate.commit();
             filtered_centered_ = clamp11(filtered);
             has_processing_sample_ = true;
 
             st_.raw01 = clamp01(raw01);
+            st_.raw = static_cast<uint16_t>(sample.raw);
             st_.calib01 = clamp01(v01);
             st_.centered = clamp11(output);
             detail::mark_success(st_.status, now_ms, calibration_ok, quality);
@@ -216,14 +235,16 @@ namespace PotIO
          */
         void setConfig(const Config &c, bool reset_state = false) noexcept
         {
-            const bool calibration_changed = !detail::calib_equal(cfg_.calib, c.calib) ||
+            const bool coordinates_changed = !detail::calib_equal(cfg_.calib, c.calib) ||
                                              cfg_.calibration_policy != c.calibration_policy ||
-                                             cfg_.min_calibration_span != c.min_calibration_span;
+                                             cfg_.min_calibration_span != c.min_calibration_span ||
+                                             cfg_.invert != c.invert || cfg_.deadzone_size != c.deadzone_size;
             cfg_ = c;
             precompute_();
+            detail::mark_failure(st_.status, ReadError::NoSample, false, QualityNone);
             if (reset_state)
                 resetState();
-            else if (calibration_changed)
+            else if (coordinates_changed)
                 reset_processing_();
         }
 
@@ -270,6 +291,8 @@ namespace PotIO
                 !detail::valid_invalid_sample_policy(cfg_.invalid_sample_policy))
                 return ReadError::InvalidConfiguration;
             if (!detail::finite_float(cfg_.max_dt_s) || cfg_.max_dt_s <= 0.0f)
+                return ReadError::InvalidConfiguration;
+            if (!detail::finite_float(cfg_.deadzone_size) || cfg_.deadzone_size < 0.f || cfg_.deadzone_size > 0.95f)
                 return ReadError::InvalidConfiguration;
             if (!detail::policy_valid(cfg_.filter) || !detail::policy_valid(cfg_.rate) || !detail::policy_valid(cfg_.shape))
                 return ReadError::InvalidConfiguration;

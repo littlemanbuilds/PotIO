@@ -37,6 +37,10 @@ const int kPotPin = A0;
 // repeatable without turning this into a complicated data-logging sketch.
 const int kSamples = 64;
 const int kSampleDelayMs = 3;
+const int kMaxHoldNoise = ArduinoAnalogRead::kFullScale / 100;
+const uint16_t kMinSideSpan = ArduinoAnalogRead::kFullScale / 10;
+
+ArduinoAnalogRead reader(kPotPin, 11);
 
 static void waitForEnter(const char *prompt)
 {
@@ -68,17 +72,30 @@ static bool readAverage(uint16_t &average)
 {
     // A 32-bit accumulator holds 64 full 16-bit ADC samples even on AVR.
     uint32_t sum = 0;
+    int lo = ArduinoAnalogRead::kFullScale;
+    int hi = 0;
     for (int i = 0; i < kSamples; ++i)
     {
-        const int raw = analogRead(kPotPin);
+        const int raw = reader();
         if (raw < 0 || raw > ArduinoAnalogRead::kFullScale ||
             static_cast<unsigned long>(raw) > 65535UL)
         {
-            Serial.println("Acquisition failed or exceeded the ADC range; restart calibration.");
+            Serial.println("Calibration rejected: ADC read failed or exceeded the ADC range.");
             return false;
         }
+        if (raw < lo)
+            lo = raw;
+        if (raw > hi)
+            hi = raw;
         sum += static_cast<uint32_t>(raw);
         delay(kSampleDelayMs);
+    }
+    Serial.print("Peak-to-peak ADC counts while holding: ");
+    Serial.println(hi - lo);
+    if (hi - lo > kMaxHoldNoise)
+    {
+        Serial.println("Calibration rejected: position moved or the signal is too noisy.");
+        return false;
     }
     average = static_cast<uint16_t>(sum / kSamples);
     return true;
@@ -97,20 +114,8 @@ static void printResult(const PotCalib &calib)
     Serial.println("};");
 }
 
-void setup()
+static void captureCalibration()
 {
-    Serial.begin(115200);
-    const uint32_t waitStart = millis();
-    while (!Serial && (millis() - waitStart) < 3000u)
-    {
-        delay(10);
-    }
-
-    Serial.println();
-    Serial.println("PotIO 02 - Pot calibration");
-    Serial.println("Move slowly and hold the pot still at each position.");
-    Serial.println("This example intentionally avoids ESP32-specific ADC details.");
-
     waitForEnter("Step 1: move the pot to its minimum end stop.");
     // Raw calibration storage uses 16-bit ADC counts.
     uint16_t minValue = 0;
@@ -136,18 +141,37 @@ void setup()
     Serial.println(maxValue);
 
     const PotCalib calib{minValue, centerValue, maxValue};
-    if (!calib.valid_centered())
+    if (!calib.valid_centered_for(ArduinoAnalogRead::kFullScale, kMinSideSpan))
     {
         Serial.println();
-        Serial.println("Calibration rejected: expected min < center < max.");
-        Serial.println("Check wiring, pot direction, and whether the center point was captured correctly.");
-        Serial.println("Restart calibration after correcting the problem.");
+        Serial.println("Calibration rejected: move from low counts to high counts and use at least 10% of the ADC range on each side.");
         return;
     }
     printResult(calib);
 }
 
+void setup()
+{
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+#endif
+    Serial.begin(115200);
+    const uint32_t waitStart = millis();
+    while (!Serial && (millis() - waitStart) < 3000u)
+        delay(10);
+
+    Serial.println("PotIO 02 - Pot calibration");
+    Serial.println("Use the wiring from example 01. Hold still during each capture.");
+    Serial.println("Keep the same resolution and attenuation in the consuming sketch.");
+    captureCalibration();
+    Serial.println("Send r to retry the whole calibration.");
+}
+
 void loop()
 {
-    // Calibration is a one-shot helper sketch. Nothing is needed in loop().
+    if (Serial.available() > 0 && Serial.read() == 'r')
+    {
+        captureCalibration();
+        Serial.println("Send r to retry the whole calibration.");
+    }
 }

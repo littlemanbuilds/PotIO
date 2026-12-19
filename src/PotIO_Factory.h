@@ -40,11 +40,9 @@ namespace PotIO
     inline LinearPot<ArduinoAnalogRead, Filter, Rate, Shaper>
     makePotAnalog(uint8_t pin, int atten_db = 11, Filter f = Filter{}, Rate rate = Rate{}, Shaper s = Shaper{})
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         using Reader = ArduinoAnalogRead;
         typename LinearPot<Reader, Filter, Rate, Shaper>::Config cfg;
-        cfg.reader = Reader(pin);
+        cfg.reader = Reader(pin, atten_db);
         cfg.filter = f;
         cfg.rate = rate;
         cfg.shape = s;
@@ -69,11 +67,9 @@ namespace PotIO
     inline LinearPot<ArduinoAnalogRead, Filter, Rate, Shaper>
     makePotAnalog(uint8_t pin, PotCalib c, int atten_db = 11, Filter f = Filter{}, Rate rate = Rate{}, Shaper s = Shaper{})
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         using Reader = ArduinoAnalogRead;
         typename LinearPot<Reader, Filter, Rate, Shaper>::Config cfg;
-        cfg.reader = Reader(pin);
+        cfg.reader = Reader(pin, atten_db);
         cfg.calib = c;
         cfg.filter = f;
         cfg.rate = rate;
@@ -88,13 +84,14 @@ namespace PotIO
      * @details
      * This is useful on ESP32 where the raw ADC value can vary by attenuation/resolution.
      * Provide a FullScaleMv that matches your expected range (e.g., 3300).
+     * Configure the common ADC attenuation in setup() before sampling.
      *
      * @tparam FullScaleMv Full-scale in millivolts used for normalization.
      * @tparam Filter Filter type.
      * @tparam Rate Rate limiter type.
      * @tparam Shaper Shaper type.
      * @param pin ADC pin.
-     * @param atten_db ESP32 attenuation in dB (0/3/6/11).
+     * @param atten_db Legacy argument, ignored. The application owns the common ADC setting.
      * @param f Filter instance.
      * @param rate Rate limiter instance.
      * @param s Shaper instance.
@@ -102,14 +99,12 @@ namespace PotIO
      */
     template <int FullScaleMv = 3300, typename Filter = EMAFilter, typename Rate = NoRateLimit, typename Shaper = ShapeIdentity>
     inline LinearPot<ArduinoAnalogReadMilliVolts<FullScaleMv>, Filter, Rate, Shaper>
-    makePotMilliVolts(uint8_t pin, int atten_db = 11, Filter f = Filter{}, Rate rate = Rate{}, Shaper s = Shaper{})
+    makePotMilliVolts(uint8_t pin, int atten_db = -1, Filter f = Filter{}, Rate rate = Rate{}, Shaper s = Shaper{})
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
+        (void)atten_db;
         using Reader = ArduinoAnalogReadMilliVolts<FullScaleMv>;
         typename LinearPot<Reader, Filter, Rate, Shaper>::Config cfg;
         cfg.reader = Reader(pin);
-        cfg.calib = PotCalib{0u, static_cast<uint16_t>(FullScaleMv / 2), static_cast<uint16_t>(FullScaleMv)};
         cfg.filter = f;
         cfg.rate = rate;
         cfg.shape = s;
@@ -122,6 +117,7 @@ namespace PotIO
      * @details
      * Calibration values are millivolts when using this reader. Measure real
      * min/center/max values from your hardware instead of assuming ideal rails.
+     * Configure the common ADC attenuation in setup() before sampling.
      *
      * @tparam FullScaleMv Full-scale in millivolts used for normalization.
      * @tparam Filter Filter type.
@@ -129,7 +125,7 @@ namespace PotIO
      * @tparam Shaper Shaper type.
      * @param pin ADC pin.
      * @param c Min/center/max calibration in millivolts.
-     * @param atten_db ESP32 attenuation in dB (0/3/6/11).
+     * @param atten_db Legacy argument, ignored. The application owns the common ADC setting.
      * @param f Filter instance.
      * @param rate Rate limiter instance.
      * @param s Shaper instance.
@@ -137,10 +133,9 @@ namespace PotIO
      */
     template <int FullScaleMv = 3300, typename Filter = EMAFilter, typename Rate = NoRateLimit, typename Shaper = ShapeIdentity>
     inline LinearPot<ArduinoAnalogReadMilliVolts<FullScaleMv>, Filter, Rate, Shaper>
-    makePotMilliVolts(uint8_t pin, PotCalib c, int atten_db = 11, Filter f = Filter{}, Rate rate = Rate{}, Shaper s = Shaper{})
+    makePotMilliVolts(uint8_t pin, PotCalib c, int atten_db = -1, Filter f = Filter{}, Rate rate = Rate{}, Shaper s = Shaper{})
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
+        (void)atten_db;
         using Reader = ArduinoAnalogReadMilliVolts<FullScaleMv>;
         typename LinearPot<Reader, Filter, Rate, Shaper>::Config cfg;
         cfg.reader = Reader(pin);
@@ -175,10 +170,8 @@ namespace PotIO
                       int atten_db = 11,
                       Filter f = Filter{}, Rate r = Rate{}, Shaper s = Shaper{})
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         typename ContinuousPot<ArduinoAnalogRead, Filter, Rate, Shaper>::Config cfg;
-        cfg.reader = ArduinoAnalogRead(pin);
+        cfg.reader = ArduinoAnalogRead(pin, atten_db);
         cfg.calib = c;
         cfg.filter = f;
         cfg.rate = r;
@@ -193,7 +186,9 @@ namespace PotIO
      *
      * @details
      * ReadX and ReadY are expected to be reader types constructible from
-     * `uint8_t pin`, matching ArduinoAnalogRead.
+     * `uint8_t pin`, matching ArduinoAnalogRead. Both channels keep the board's
+     * ADC configuration. Set a common ESP32 attenuation in setup() before sampling
+     * or configure each ArduinoAnalogRead directly for per-pin settings.
      *
      * @tparam ReadX X-axis reader type.
      * @tparam ReadY Y-axis reader type.
@@ -254,10 +249,8 @@ namespace PotIO
                    Filter f = Filter{},
                    float hysteresis = 0.04f)
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         typename SteppedPot<Steps, ArduinoAnalogRead, Filter>::Config cfg;
-        cfg.reader = ArduinoAnalogRead(pin);
+        cfg.reader = ArduinoAnalogRead(pin, atten_db);
         cfg.calib = c;
         cfg.filter = f;
         cfg.hysteresis = hysteresis;

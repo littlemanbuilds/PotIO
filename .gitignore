@@ -44,3 +44,6 @@ coverage/
 # Local release archives
 *.zip
 *.ZIP
+
+# Legacy LMB workspace artifacts
+/.lmb/

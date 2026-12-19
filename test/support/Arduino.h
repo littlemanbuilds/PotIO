@@ -42,8 +42,14 @@ public:
 
 extern PotIOSerialMock Serial;
 extern int (*potIOAnalogInput)();
+extern std::uint32_t (*potIOMillivoltInput)();
 
 inline void delay(unsigned long ms) { (void)ms; }
 inline std::uint32_t millis() { return 0u; }
+inline void analogReadResolution(int bits) { (void)bits; }
 inline int analogRead(std::uint8_t pin) { (void)pin; return potIOAnalogInput ? potIOAnalogInput() : 2048; }
-inline std::uint32_t analogReadMilliVolts(std::uint8_t pin) { (void)pin; return 1650u; }
+inline std::uint32_t analogReadMilliVolts(std::uint8_t pin)
+{
+    (void)pin;
+    return potIOMillivoltInput ? potIOMillivoltInput() : 1650u;
+}

@@ -4,7 +4,7 @@ PotIO is a small, allocation-free Arduino library for turning potentiometers and
 
 It supports linear potentiometers, two-axis joysticks, cyclic/continuous analog controls, and analog controls used as stable discrete selectors. PotIO owns **input acquisition and interpretation**. It deliberately does not own motor control, vehicle policy, task transport, persistence, or application safety decisions.
 
-- **Current version:** v1.2.0
+- **Current version:** v2.0.0
 - **Primary development target:** ESP32-S3 / Arduino
 - **Language level:** C++11
 
@@ -29,8 +29,10 @@ It supports linear potentiometers, two-axis joysticks, cyclic/continuous analog 
 - [ESP32 ADC notes](#esp32-adc-notes)
 - [Using PotIO in a larger control project](#using-potio-in-a-larger-control-project)
 - [Examples](#examples)
+- [Physical qualification](#physical-qualification)
 - [Testing and validation](#testing-and-validation)
-- [Configuration and public API](#configuration-and-public-api)
+- [API reference and configuration](#api-reference-and-configuration)
+- [Migration from v1.2.0 to v2.0.0](#migration-from-v120-to-v200)
 - [Migration from v1.0.0](#migration-from-v100)
 - [Repository structure](#repository-structure)
 - [Deliberate limitations](#deliberate-limitations)
@@ -142,6 +144,8 @@ A normal three-terminal potentiometer has:
 - the center wiper to an ADC-capable GPIO.
 
 For an ESP32-S3 DevKitC-1, the examples use **GPIO4** as a simple demonstration ADC input. Check your exact board before copying a pin assignment.
+Follow the [ESP32 ADC startup precautions](#esp32-adc-notes) before connecting
+an analog control to a powered board or resetting it.
 
 Do not put 5 V onto an ESP32 ADC input.
 
@@ -156,6 +160,9 @@ auto pot = PotIO::makePotAnalog(kPotPin);
 
 void setup()
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+#endif
     Serial.begin(115200);
 }
 
@@ -306,7 +313,7 @@ This is useful when a host application wants a source-level freshness or diagnos
 
 ### `calibration_valid`
 
-Reports whether the configured calibration is genuinely valid for that reader's full-scale.
+Reports whether the application supplied calibration and its coordinates are valid for that reader's full-scale.
 
 In `PermissiveDefault` mode, the sample can still be valid while `calibration_valid == false`; `QualityCalibrationFallback` is then set.
 
@@ -317,14 +324,14 @@ The latest invalid update reports one primary reason:
 | Error | Meaning |
 |---|---|
 | `None` | Update succeeded. |
-| `NoSample` | No successful sample has been acquired yet. |
+| `NoSample` | Waiting for a successful sample under the current configuration and clock. |
 | `ReaderFailure` | Reader explicitly failed or returned a negative integer. |
 | `OutOfRange` | Reader returned above its declared full-scale. |
 | `CalibrationInvalid` | Strict calibration policy rejected calibration. |
 | `InvalidTiming` | `dt_s` was negative, NaN, or infinite. |
 | `TimingGap` | `dt_s` exceeded `max_dt_s`. |
 | `InvalidConfiguration` | A built-in policy/device setting was invalid. |
-| `Discontinuity` | ContinuousPot motion could not be tracked unambiguously. |
+| `Discontinuity` | ContinuousPot could not track the movement unambiguously or represent the next whole turn. |
 | `ImplausibleSample` | Acquisition succeeded inside reader range but outside enabled raw plausibility bounds. |
 
 ### What happens on an invalid update?
@@ -340,6 +347,9 @@ PotIO deliberately does **not** advance:
 - successful sample sequence.
 
 The public numeric output stays at its last-good value.
+PotIO commits changes to copyable, assignable processing policies only after a
+successful update. Nonassignable custom policies run directly. Effects on objects
+referenced by a policy or reader remain the application's responsibility.
 
 `InvalidSamplePolicy::ResetProcessing` is available when an application explicitly wants filter/rate history reseeded after invalid acquisition. The default is `HoldState`.
 
@@ -396,9 +406,11 @@ Bounds can detect values outside a measured credible electrical range, but canno
 guarantee detection of every open circuit, short, noise condition, or sensor
 failure. Establish them from measured hardware behaviour with appropriate margin;
 do not guess tight bounds from nominal values alone. The steering example shows
-illustrative settings that must be replaced for the actual hardware. PotIO validity
-is input evidence, not whole-machine permission to actuate. Physical rail/open/short
-validation remains a hardware integration task.
+illustrative settings that must be replaced for the actual hardware. An open
+wiper can float to a plausible reading. The qualification bench accepted all
+400 settled open-wiper samples within its configured bounds. Applications that
+require disconnected-sensor detection need independent detection or containment.
+See [Physical qualification](#physical-qualification).
 
 Custom reader full-scale declarations must be positive and no greater than
 `UINT16_MAX`. The same rule applies to `POTIO_DEFAULT_FULLSCALE` for readers
@@ -435,7 +447,7 @@ Default behavior:
 cfg.calibration_policy = PotIO::CalibrationPolicy::PermissiveDefault;
 ```
 
-If calibration is invalid, PotIO maps against the reader's declared full-scale and sets the calibration fallback quality flag.
+If calibration is missing or invalid, PotIO maps against the reader's declared full-scale and sets the calibration fallback quality flag.
 
 This keeps simple sketches easy to start.
 
@@ -447,13 +459,26 @@ For a control input:
 cfg.calibration_policy = PotIO::CalibrationPolicy::RequireValid;
 ```
 
-An invalid calibration then produces `ReadError::CalibrationInvalid` and no pipeline state advances.
+Supply all three coordinates with `PotCalib{min, center, max}`. Use this form
+even if the measured coordinates happen to equal the built-in defaults. An
+untouched `PotCalib{}` leaves calibration unspecified. Legacy assignments to the
+public fields also count as supplied when the coordinates differ from the
+defaults. Missing or invalid calibration produces `ReadError::CalibrationInvalid`
+before the reader is called.
 
 ### Calibration changes at runtime
 
-When `setConfig()` changes calibration, PotIO automatically re-seeds processing history so filter state from the old coordinate system is not mixed with the new one.
+`setConfig()` expires the latest frame until the next successful update. It
+retains the last good values, timestamp and sequence unless called with
+`reset_state = true`. Changes to calibration or input coordinates reseed
+processing history. Use the full reset when replacing the physical input. A
+change to the time source also expires the frame and starts a new timing
+reference for timestamp-only updates.
 
-For `ContinuousPot`, changing calibration also re-arms phase synchronization while preserving the current requested turn reference.
+For a seeded `ContinuousPot`, explicitly resynchronize with a known count after
+changing the clock or calibration. Elapsed time across two clock sources is
+unknown, and changing calibration changes the phase reference. The last accepted
+count and frame are retained pending recovery.
 
 ---
 
@@ -468,9 +493,9 @@ reader
   ↓
 acquisition validation
   ↓
-calibration / normalization
+calibration / normalization and optional inversion
   ↓
-center to -1..1
+center to -1..1 and apply optional scaled deadzone
   ↓
 shape
   ↓
@@ -482,6 +507,10 @@ State
 ```
 
 The filter and rate limiter now maintain **independent stage history**. This matters when both are enabled: the filter uses the previous filtered value, while the slew limiter uses the previous final output. v1.0.0 incorrectly fed the slew-limited output back into the filter.
+
+`state().raw` retains the exact accepted raw count. `Config::invert` reverses
+the calibrated direction before applying `deadzone_size`, which is a centered
+fraction taken from each half of the travel.
 
 Common accessors:
 
@@ -534,6 +563,15 @@ Available choices:
 - `SquareToCircle` — smooth square-domain to circle mapping.
 
 Independent X/Y calibration already handles unequal physical axis spans before the geometry stage.
+For both circular modes, PotIO bounds the filtered target and the final vector
+to the unit circle. Each axis's rate policy starts from its previous published
+coordinate. If the combined step would leave the circle, PotIO reduces the step
+within the permitted range of each axis.
+
+`invert_x` and `invert_y` reverse calibrated directions before the deadzone.
+`state().raw_x` and `state().raw_y` retain the counts used for the last accepted
+frame. `input_neutral` reports whether both input axes were zero after the
+deadzone, even while the output is still settling.
 
 ### Magnitude and angle
 
@@ -547,6 +585,45 @@ joystick.angleValid()
 ```
 
 Use the angle only when it is valid.
+
+### Quick joystick setup with AnalogStick
+
+For a passive KY-023 wired as in example 04, `AnalogStick` gives a default
+radial-scaled deadzone and a simple two-axis frame. This sketch uses GPIO4
+and GPIO5 on an ESP32-S3. Adapt both pins for other boards.
+
+```cpp
+#include <PotIO.h>
+#include <Arduino.h>
+
+PotIO::AnalogStick stick(4, 5);
+
+void setup()
+{
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
+#endif
+    Serial.begin(115200);
+}
+
+void loop()
+{
+    stick.update();
+    const auto sample = stick.state();
+    if (sample.status.valid)
+    {
+        Serial.print(sample.x, 3);
+        Serial.print(' ');
+        Serial.println(sample.y, 3);
+    }
+    delay(20);
+}
+```
+
+The convenience constructor uses the reader's full-scale mapping and remains
+permissive. For measured per-axis calibration, explicit geometry or independent
+processing policies, start with example 04 and configure `Joystick2D` directly.
 
 ---
 
@@ -574,7 +651,14 @@ cfg.max_phase_delta = 0.45f;
 cfg.max_turns_per_s = 8.0f;
 ```
 
-If consecutive samples imply movement that cannot be interpreted safely, the update reports `ReadError::Discontinuity` and `turns_valid` becomes false.
+PotIO validates the shortest signed phase displacement and counts a turn when
+that displacement crosses the seam. The legacy `wrap_hyst` setting and factory
+arguments remain accepted in `[0, 0.45]` for source compatibility.
+
+If consecutive samples imply ambiguous or implausible movement, or a crossing
+would overflow the signed 32-bit count, the update reports
+`ReadError::Discontinuity` and clears `turns_valid`. With identical millisecond
+timestamps, the velocity check allows only zero phase displacement.
 
 The plausibility interval is measured from the last **successful phase sample**, not merely the last update attempt. A failed ADC read therefore cannot make a long sampling gap look artificially short. PotIO also rejects a gap when the configured maximum speed could cover half a turn between valid phase samples, because a hidden wrap would then be mathematically ambiguous.
 
@@ -589,6 +673,8 @@ knob.resynchronizeTurns(known_turn_count);
 ```
 
 The next valid sample seeds phase tracking and cannot create a false wrap.
+Use `state().turns` for the exact integer count. The floating-point turn and
+angle accessors lose fractional precision as the count grows.
 
 Check:
 
@@ -765,6 +851,8 @@ static constexpr int kFullScale = 4095;
 ```
 
 If it does not, PotIO uses `POTIO_DEFAULT_FULLSCALE`.
+The declared maximum must fit both the reader's `int` result and PotIO's
+`uint16_t` raw representation.
 
 ---
 
@@ -772,13 +860,31 @@ If it does not, PotIO uses `POTIO_DEFAULT_FULLSCALE`.
 
 ESP32 ADC behavior is board/core specific. PotIO deliberately avoids pretending every board has the same ADC setup.
 
+ESP32-S3 ADC pins have a startup voltage restriction on every reset and
+power-up. On a USB bench with passive controls, disconnect the analog-device
+supply before powering up, resetting or flashing, then reconnect it after
+the board starts. A fixed installation needs to meet the chip's startup
+requirement through its circuit design. [Espressif ADC startup guidance](https://documentation.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html#adc)
+
+Set the ADC resolution explicitly and keep it consistent with the reader's
+declared range. A 12-bit count ceiling of 4095 describes the format. The
+effective voltage range also depends on attenuation and the chip. An input
+powered at 3.3 V can clip before reaching the supply rail, flattening the
+response near a mechanical stop. Capture calibration and use it with the
+same resolution and attenuation. [Arduino-ESP32 ADC reference](https://docs.espressif.com/projects/arduino-esp32/en/latest/api/adc.html)
+
 ### Raw count reader
 
 ```cpp
 PotIO::ArduinoAnalogRead
 ```
 
-uses Arduino `analogRead()`.
+uses Arduino `analogRead()`. On a non-Arduino host it reports
+`ReadError::ReaderFailure` through the device. Inject a reader for host use.
+For host-side `ContinuousPot` tracking, also supply advancing millisecond
+timestamps or an injected clock. The host default clock returns zero.
+Arduino's ADC calls can return zero for some hardware failures. Use a reader
+that propagates explicit hardware error status when that distinction is needed.
 
 ### Millivolt reader
 
@@ -790,7 +896,17 @@ PotIO::ArduinoAnalogReadMilliVolts<3300>
 
 uses `analogReadMilliVolts()`.
 
-The uncalibrated millivolt factory now seeds an ideal `0 / FullScaleMv/2 / FullScaleMv` calibration so its declared coordinate system is internally consistent.
+The uncalibrated millivolt factory maps against its declared full-scale and
+reports calibration fallback. Supply measured min, center and max in millivolts
+to report valid calibration.
+
+On Arduino-ESP32 3.3.8 the millivolt conversion takes its calibration from
+the common attenuation. Set the common attenuation in the application's
+`setup()` before sampling and leave millivolt channels on that setting.
+`makePotMilliVolts()` uses the existing ADC configuration and ignores its
+legacy attenuation argument. To migrate a sketch that passed an attenuation
+to that factory, set the corresponding common attenuation in `setup()` and
+calibrate in millivolts with that configuration.
 
 ### Attenuation helper
 
@@ -798,10 +914,13 @@ The uncalibrated millivolt factory now seeds an ideal `0 / FullScaleMv/2 / FullS
 PotIO::setEsp32PinAttenuation(pin, 11);
 ```
 
-is an ESP32 convenience and a no-op elsewhere. On Arduino-ESP32 3.3.8 a pin must
-already be configured as an ADC channel before the core applies per-pin
-attenuation. When selecting a non-default value, perform an initial analog read
-in `setup()`, discard that reading, then apply the setting before using samples.
+is an ESP32 convenience and a no-op elsewhere. Call it after Arduino startup.
+The helper discards one priming conversion because Arduino-ESP32 3.3.8 must
+attach the ADC channel before applying per-pin attenuation. The raw-input
+factories that take an attenuation defer this operation to the first read, so
+they can be constructed before `setup()`. The one-argument raw reader and the
+joystick factory keep the application's ADC settings. A negative factory
+attenuation also keeps the existing setting.
 
 Always verify:
 
@@ -938,7 +1057,7 @@ PotIO keeps the public examples progressive rather than turning every sketch int
 | `03_ContinuousPotAdvanced` | Phase, wrap tracking, turns, and unwrapped angle. |
 | `04_Joystick2DKY023` | Two-axis joystick and radial deadzone. |
 | `05_ESP32ADC` | ESP32 attenuation and millivolt reading. |
-| `06_PotShaping` | Compare response curves and slew limiting. |
+| `06_PotShaping` | Compare two response curves on the same input. |
 | `07_PotSteering` | Steering-style normalized input without actuator control. |
 | `08_SteppedPotModeKnob` | Stable analog mode selector with hysteresis. |
 
@@ -947,6 +1066,31 @@ The examples use ESP32-S3-friendly ADC choices where possible and retain generic
 For the KY-023 joystick example on an ESP32-S3 DevKitC-1, connect VRx to GPIO4,
 VRy to GPIO5, the module supply to 3.3 V, and its GND to board GND. Leave the
 switch pin disconnected for this example.
+
+---
+
+## Physical qualification
+
+An isolated USB-powered ESP32-S3-DevKitC-1 N16R8 bench used a passive KY-023
+on GPIO1 and GPIO2 and a 10 kΩ linear potentiometer on GPIO6. The pot
+had a 2 kΩ resistor in series with each outer terminal and used 3.3 V.
+The measurements below are specific to those controls, wiring, and ADC
+settings.
+
+| Input | Observed result |
+|---|---|
+| Guarded linear pot | Calibration 527 / 2085 / 3591 counts. Full-travel samples passed the measured plausibility envelope. |
+| KY-023 X | Calibration 0 / 1975 / 4095 counts, with clipping at the ADC endpoints. |
+| KY-023 Y | Calibration 0 / 1963 / 4095 counts, with clipping at the ADC endpoints. |
+| Joystick neutral | At least ten settled returns from each cardinal direction supported a radial-scaled deadzone of 0.04 for this unit. |
+| Five-position step selector | Every step observed in both directions. |
+| Protected rail tests | All 300 samples at each rail were rejected. All 300 samples after reconnection were accepted. |
+| Disconnected wiper | All 400 settled samples lay inside the 420–3700 count envelope and were accepted. |
+| Cyclic tracking | The ESP32-S3 firmware passed 22 injected-reader checks. Physical qualification with a cyclic sensor is pending. |
+
+Use the wiring and these test outcomes to guide a qualification on the actual
+circuit. The voltage accuracy of the millivolt reader was not independently
+measured on this bench.
 
 ---
 
@@ -1041,6 +1185,78 @@ The repository workflow is configured to compile the portable public API across 
 ESP32-S3 is the primary development target. The other boards are compile-compatibility targets; they do not imply identical ADC electrical behavior or runtime quality.
 
 Host tests cannot validate real ADC noise, board attenuation, source impedance, or analog wiring. Those remain hardware validation items.
+
+---
+
+## Migration from v1.2.0 to v2.0.0
+
+Most factory calls and device templates have the same source syntax. Rebuild
+consumers together because calibration, reader, configuration and frame
+representations can differ.
+
+- **Supply calibration explicitly.** Use `PotCalib{measuredMin, measuredCenter,
+  measuredMax}` and assign it to the device configuration. Untouched
+  `PotCalib{}` means unspecified. This is true even when the default coordinates
+  happen to be numerically valid. `RequireValid` rejects missing or unusable
+  calibration with `CalibrationInvalid`. `PermissiveDefault` maps the full
+  reader range, clears `status.calibration_valid` and sets
+  `QualityCalibrationFallback`. Expect a small nominal-center change on odd
+  full-scales or a larger mapping change if the supplied reader has a different range.
+- **Move millivolt attenuation to setup.** The millivolt factories retain the
+  legacy attenuation argument for source compatibility and ignore it. Set
+  common attenuation with `analogSetAttenuation()` in the application before
+  sampling. Recalibrate in millivolts under those settings. The uncalibrated
+  millivolt factory now reports fallback from the declared range instead of
+  synthesizing an ideal calibration.
+- **Allow the first raw read to prime the channel.** ESP32 raw factories that
+  specify per-pin attenuation apply it at first acquisition after startup. The
+  extra priming conversion is discarded. Pass `-1` to keep application ADC
+  settings. On a non-Arduino host, inject a real or test reader. The Arduino
+  adapter reports `ReaderFailure`.
+- **Resynchronize cyclic tracking across reference changes.** ContinuousPot
+  uses the shortest plausible signed phase displacement to count crossings.
+  `wrap_hyst` and corresponding preset arguments remain validated in
+  `[0, 0.45]` for source compatibility. After a discontinuity or after changing
+  the clock or calibration of a seeded tracker, provide a known count with
+  `resynchronizeTurns()` or explicitly reset the device. Host consumers also
+  need advancing timestamps. Equal timestamps accept zero phase displacement.
+- **Recheck freshness after reconfiguration.** `setConfig()` and a changed
+  `setTimeSource()` expire the existing frame until the next accepted update.
+  The last accepted sample and sequence remain available unless state was
+  reset. Read `status.valid` before using the retained values.
+- **Use the new input diagnostics where needed.** `LinearPot::State::raw` and
+  `Joystick2D::State::raw_x` / `raw_y` identify the counts used by the retained
+  frame. `LinearPot` adds optional inversion and a scaled centered deadzone.
+  `Joystick2D` adds per-axis inversion and `input_neutral` after deadzone
+  processing, before filters and slew. Use that flag when physical neutral and
+  filtered settling must be distinguished. Circular geometry now constrains
+  the published output after processing, which can change diagonal response
+  with unequal axis filters or rate limits.
+
+### Persisting calibration and frames
+
+One macOS arm64 host probe observed these layouts. Sizes and alignment depend
+on the target and compiler.
+
+| Type | v1.2.0 size | v2.0.0 candidate size |
+|---|---:|---:|
+| `PotCalib` | 6 | 8 |
+| `LinearPot::State` | 32 | 36 |
+| `Joystick2D::State` | 40 | 48 |
+
+`PotCalib` now carries calibration provenance and is no longer standard-layout.
+Review code that assumes a three-member structured binding or a field offset.
+Raw structure memory and `sizeof` are unsuitable as cross-version storage or
+transport formats. Decode legacy records with the original application's
+schema, distinguish measured coordinates from defaults, and save explicit
+`min`, `center` and `max` values with an application-owned format version.
+Reconstruct a measured record using the three-argument constructor. Define
+fixed field widths and byte order when the app writes a binary format. Apply
+the same field-wise versioning to any transported or persisted frames.
+
+Custom processing policies that can be copied and assigned are trialed by
+value before successful publication. Keep the copy operations nonthrowing.
+Effects on objects referenced by a reader or policy belong to the application.
 
 ---
 
@@ -1161,7 +1377,7 @@ PotIO/
 Current version:
 
 ```text
-1.2.0
+2.0.0
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for detailed release history.

@@ -8,8 +8,8 @@ FLAGS="-std=c++11 -Wall -Wextra -Werror -pedantic -Wconversion -Wsign-conversion
 # shellcheck disable=SC2086
 "$CXX" $FLAGS -I"$ROOT_DIR/src" "$ROOT_DIR/test/native/test_main.cpp" -o "$BUILD_DIR/potio_sanitize"
 if [ "$(uname -s)" = "Darwin" ]; then
-    ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1 "$BUILD_DIR/potio_sanitize"
+    ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$BUILD_DIR/potio_sanitize"
 else
-    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "$BUILD_DIR/potio_sanitize"
+    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$BUILD_DIR/potio_sanitize"
 fi
 printf 'ASan/UBSan checks passed.\n'

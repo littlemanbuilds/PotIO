@@ -18,12 +18,13 @@ Manager reference uses its non-dotfile projection. PlatformIO uses the distribut
 list in `library.json`, which includes source, public examples, metadata, docs, and
 the license.
 
-From the protected LMB coordinator, run the following with the installed v4.1.1
-Harness and the Python interpreter for PlatformIO Core 6.1.19. Supply the public
+Use the installed release archive checker and the Python interpreter for
+PlatformIO Core 6.1.19. Supply the public
 [SPDX 3.27.0 license catalog](https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/json/licenses.json)
 as an explicit downloaded input for offline manifest validation. The packager
-verifies its SHA-256. The release tag must already resolve to the exact release
-commit.
+verifies its SHA-256. For a working-copy PlatformIO preview, use `--preview`
+instead of `--commit`. The latter requires a release tag that resolves to the
+exact release commit and an index that matches its public tree.
 
 ```sh
 python3 -B test/package_release.py --commit <full-commit-sha> \
@@ -31,7 +32,9 @@ python3 -B test/package_release.py --commit <full-commit-sha> \
   --spdx <catalog-json> <new-private-output-directory>
 ```
 
-The script prints the distribution plan for the coordinator's archive check.
-`--preview` checks a working-copy PlatformIO package for local testing.
-Run `test/test_release_packaging.py` through the protected runner to exercise the
-public inventory, Git entry checks, Core export rules, and corrupt archive cases.
+The commit mode prints the exact distribution plan. The preview mode checks
+the working-copy PlatformIO archive without preparing an exact-commit
+distribution. Run `test/test_release_packaging.py` to exercise the public
+inventory, Git entry checks, Core export rules and corrupt archive cases.
+Its `--compile-archive` mode builds the portable smoke sketch and the eight
+public examples against the unpacked PlatformIO package.

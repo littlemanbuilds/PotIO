@@ -1,53 +1,41 @@
-# PotIO Release Checklist
+# PotIO v2.0.0 Release Checklist
 
-Use this checklist for PotIO v1.2.0 before creating a release archive or registry submission.
+Use this checklist for the v2.0.0 working candidate and the separate exact-commit release.
 
-## Source and API
+## Working candidate
 
-- [ ] `POTIO_VERSION`, `library.properties`, and `library.json` match.
-- [ ] Only `POTIO_VERSION*` package-specific version macros are exposed; generic `LIBRARY_VERSION*` aliases remain absent.
-- [ ] Public API remains C++11 compatible.
-- [ ] Public source files retain complete Doxygen documentation headers.
-- [ ] No accidental dependency on another LMB library is introduced.
-- [ ] Reader failure retains last-good output and reports invalid status.
-- [ ] Calibration/timing/configuration errors cannot become plausible fresh commands.
-- [ ] Disabled raw bounds preserve endpoint behaviour; enabled bounds reject implausible input before processing.
-- [ ] Rejection retains sample identity, joystick atomicity, continuous tracking, and stepped event history.
-- [ ] Both constructors reject non-positive and oversized reader full-scale declarations.
+- [ ] `POTIO_VERSION`, its numeric macros, manifests, README and changelog agree.
+- [ ] The migration guide covers calibration provenance, ADC ownership, tracking, frame freshness and persistence.
+- [ ] Public declarations and sketches remain C++11 compatible and keep their original creation dates.
+- [ ] Reader, configuration and calibration failures preserve last-good sample identity and report invalid status.
+- [ ] Regression checks cover hold/reset policies, joystick geometry and atomicity, cyclic tracking and stepped event history.
+- [ ] GCC, Clang, reader full-scale checks, ASan/UBSan, and sketch syntax and runtime checks pass.
+- [ ] The portable sketch builds on every environment in `platformio.ini`.
+- [ ] All eight public sketches build for the pinned ESP32-S3 environment.
+- [ ] Arduino keyword entries use the required tab delimiter and reflect the public API.
+- [ ] The working public inventory matches `test/package_inventory.txt` and passes the repository checks.
+- [ ] The working-copy PlatformIO preview matches the expected files and bytes, and the portable sketch and all eight examples build against the unpacked package.
 
-## Tests
+## Recorded bench qualification
 
-- [ ] `./test/run_native_tests.sh` passes with strict warnings under both GCC and Clang.
-- [ ] `./test/run_sanitizers.sh` passes under ASan/UBSan.
-- [ ] `./test/check_examples_syntax.sh` passes.
-- [ ] `./test/check_release_contracts.sh` passes.
-- [ ] `./test/run_host_checks.sh` passes from a clean checkout without generated files.
-- [ ] GitHub Actions compile matrix passes on the release commit.
-- [ ] ESP32-S3 examples compile against the pinned Arduino-ESP32 environment in `platformio.ini`.
+| Scope | Disposition |
+|---|---|
+| ESP32-S3 ADC and guarded LinearPot | The isolated bench verified the selected ADC lifecycle, calibration, mapping and full guarded travel. |
+| Joystick2D, AnalogStick and switch | Physical returns, geometry, settling and the corrected active-low switch were observed. Both joystick ADC axes clipped at the endpoints. |
+| Five-position SteppedPot | Physical sweeps reached every step in both directions. Target regressions covered exact thresholds and reader rejection. |
+| Electrical plausibility | Protected low and high rails were rejected and normal operation recovered after reconnection. All 400 settled open-wiper samples were accepted within bounds. Sensor integrity requires separate means when the application must detect that fault. |
+| ContinuousPot on ESP32-S3 | Target regression tests used injected readers. A genuine cyclic sensor has yet to be physically qualified. |
+| Exact calibration and ADC teaching sketches | The bench used a dedicated qualification application. The public calibration sketch was exercised with modeled inputs. Physical observations cover the bench setup described in the README. |
 
-## Hardware
+Keep the hardware disposition tied to the measured board, sensors, circuit and ADC settings.
+Any release applicability decision about deferred physical cyclic or sketch-specific
+qualification belongs with the exact release review.
 
-Physical analogue fault validation is deferred to project/hardware integration;
-compilation and native tests do not complete these checks.
+## Exact release commit and distributions
 
-- [ ] Plausibility bounds established from measured travel and fault behaviour with margin.
-- [ ] Rail/open/short and noise behaviour checked on the actual circuit.
-
-- [ ] Basic raw ADC reading checked on an ESP32-S3 DevKitC-1.
-- [ ] Calibration example exercised on real hardware.
-- [ ] Joystick center/deadzone behavior checked with a real two-axis stick.
-- [ ] ESP32 attenuation/millivolt example checked on real hardware if changed.
-- [ ] Any ContinuousPot tuning change checked with the intended cyclic hardware.
-
-## Documentation and package
-
-- [ ] README beginner path matches the current API.
-- [ ] README technical reference matches defaults and failure semantics.
-- [ ] All public examples remain beginner-friendly.
-- [ ] `keywords.txt` includes new public types/methods.
-- [ ] `CHANGELOG.md` records every user-visible change.
-- [ ] The committed tree and Git index match `test/package_inventory.txt`.
-- [ ] GitHub source ZIP/TAR, PlatformIO TAR, and Arduino ZIP references pass the exact-commit distribution check.
-- [ ] The unpacked source ZIP passes the host checks, and the unpacked PlatformIO package compiles on ESP32-S3.
-- [ ] Every final archive's SHA-256 is bound to the release review.
-- [ ] The actual public downloads pass the per-channel inventory, byte, and archive checks.
+- [ ] Final release date, commit, tag and release notes are reconciled.
+- [ ] CI is green for the exact release commit.
+- [ ] The full Git index and committed bytes and modes match the approved public tree.
+- [ ] GitHub source ZIP/TAR, PlatformIO TAR and Arduino ZIP references pass exact-commit inventory and byte checks.
+- [ ] Every final distribution digest and applicable hardware record is bound to the independent release review.
+- [ ] A separately authorized publication has been followed by verification of each actual public download.

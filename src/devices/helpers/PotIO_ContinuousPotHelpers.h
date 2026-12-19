@@ -28,7 +28,7 @@ namespace PotIO
      *
      * @param ema_alpha EMA coefficient (0,1]. Smaller -> smoother.
      * @param soft_k Tanh gain. Larger values increase center sensitivity and flatten the response near the endpoints.
-     * @param wrap_hyst Hysteresis near 0/1 to avoid false wraps.
+     * @param wrap_hyst Legacy setting, still validated in [0,0.45].
      * @return ContinuousPot config for a sticky knob preset.
      *
      * @note Config builders leave `reader` at its default; set it before calling setConfig().
@@ -54,7 +54,7 @@ namespace PotIO
      * @brief Smooth, linear dial.
      *
      * @param ema_alpha EMA coefficient (0,1]. Smaller -> smoother.
-     * @param wrap_hyst Hysteresis near 0/1 to avoid false wraps.
+     * @param wrap_hyst Legacy setting, still validated in [0,0.45].
      * @return ContinuousPot config for a smooth linear knob preset.
      *
      * @note Config builders leave `reader` at its default; set it before calling setConfig().
@@ -79,7 +79,7 @@ namespace PotIO
      *
      * @param ema_alpha EMA coefficient (0,1]. Smaller -> smoother.
      * @param expo_a Cubic/expo blend factor (0..1).
-     * @param wrap_hyst Hysteresis near 0/1 to avoid false wraps.
+     * @param wrap_hyst Legacy setting, still validated in [0,0.45].
      * @return ContinuousPot config for a jog-wheel preset.
      *
      * @note Config builders leave `reader` at its default; set it before calling setConfig().
@@ -111,7 +111,7 @@ namespace PotIO
      * @param atten_db ESP32 attenuation in dB (0/3/6/11). Ignored on non-ESP32.
      * @param ema_alpha EMA coefficient (0,1]. Smaller -> smoother.
      * @param soft_k Soft-zone steepness.
-     * @param wrap_hyst Hysteresis near 0/1 to avoid false wraps.
+     * @param wrap_hyst Legacy setting, still validated in [0,0.45].
      * @return Configured ContinuousPot using the sticky preset.
      */
     inline ContinuousPot<ArduinoAnalogRead, EMAFilter, NoRateLimit, ShapeSoftZone>
@@ -122,10 +122,8 @@ namespace PotIO
                    float soft_k = 3.0f,
                    float wrap_hyst = 0.05f)
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         auto cfg = KnobStickyConfig(ema_alpha, soft_k, wrap_hyst);
-        cfg.reader = ArduinoAnalogRead(pin);
+        cfg.reader = ArduinoAnalogRead(pin, atten_db);
         cfg.calib = c;
         return ContinuousPot<ArduinoAnalogRead, EMAFilter, NoRateLimit, ShapeSoftZone>(cfg);
     }
@@ -137,7 +135,7 @@ namespace PotIO
      * @param c Min/center/max calibration in raw ADC units.
      * @param atten_db ESP32 attenuation in dB (0/3/6/11). Ignored on non-ESP32.
      * @param ema_alpha EMA coefficient (0,1]. Smaller -> smoother.
-     * @param wrap_hyst Hysteresis near 0/1 to avoid false wraps.
+     * @param wrap_hyst Legacy setting, still validated in [0,0.45].
      * @return Configured ContinuousPot using the smooth preset.
      */
     inline ContinuousPot<ArduinoAnalogRead, EMAFilter, NoRateLimit, ShapeIdentity>
@@ -147,10 +145,8 @@ namespace PotIO
                    float ema_alpha = 0.12f,
                    float wrap_hyst = 0.04f)
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         auto cfg = KnobSmoothConfig(ema_alpha, wrap_hyst);
-        cfg.reader = ArduinoAnalogRead(pin);
+        cfg.reader = ArduinoAnalogRead(pin, atten_db);
         cfg.calib = c;
         return ContinuousPot<ArduinoAnalogRead, EMAFilter, NoRateLimit, ShapeIdentity>(cfg);
     }
@@ -163,7 +159,7 @@ namespace PotIO
      * @param atten_db ESP32 attenuation in dB (0/3/6/11). Ignored on non-ESP32.
      * @param ema_alpha EMA coefficient (0,1]. Smaller -> smoother.
      * @param expo_a Cubic/expo blend factor (0..1).
-     * @param wrap_hyst Hysteresis near 0/1 to avoid false wraps.
+     * @param wrap_hyst Legacy setting, still validated in [0,0.45].
      * @return Configured ContinuousPot using the jog preset.
      */
     inline ContinuousPot<ArduinoAnalogRead, EMAFilter, NoRateLimit, ShapeCubicExpo>
@@ -174,10 +170,8 @@ namespace PotIO
                 float expo_a = 0.65f,
                 float wrap_hyst = 0.03f)
     {
-        setEsp32PinAttenuation(pin, atten_db);
-
         auto cfg = KnobJogConfig(ema_alpha, expo_a, wrap_hyst);
-        cfg.reader = ArduinoAnalogRead(pin);
+        cfg.reader = ArduinoAnalogRead(pin, atten_db);
         cfg.calib = c;
         return ContinuousPot<ArduinoAnalogRead, EMAFilter, NoRateLimit, ShapeCubicExpo>(cfg);
     }

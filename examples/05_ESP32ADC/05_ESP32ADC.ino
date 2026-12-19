@@ -29,52 +29,36 @@ const int kPotPin = 4;
 
 // 11 dB is a common Arduino-ESP32 attenuation choice for reading a wider range.
 // Always check your board and sensor wiring: ADC pins are not 5 V tolerant.
-const int kAttenDb = 11;
+// See the README for ESP32-S3 startup precautions and ADC range limits.
 const int kFullScaleMv = 3300;
 
-// Replace these with values measured on your own board using this example.
-static const PotCalib kObservedMv{80, 1640, 3190};
-
-auto potRaw = makePotAnalog(kPotPin, kAttenDb);
-auto potMv = makePotMilliVolts<kFullScaleMv>(kPotPin, kObservedMv, kAttenDb);
+const ArduinoAnalogRead rawReader(kPotPin);
+const ArduinoAnalogReadMilliVolts<kFullScaleMv> mvReader(kPotPin);
 
 void setup()
 {
     Serial.begin(115200);
     delay(100);
 
-    setEsp32PinAttenuation(kPotPin, kAttenDb);
+    // Set the common attenuation before either reader opens the channel.
+    // Arduino's calibrated millivolt conversion uses the common setting.
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
 
     Serial.println();
     Serial.println("PotIO 05 - ESP32 ADC raw-count vs millivolt reader");
-    Serial.println("Use this when you want to understand what the ESP32 ADC is really seeing.");
+    Serial.println("Use the wiring from example 01. Each row has two successive conversions.");
+    Serial.println("4095 is the 12-bit count ceiling. A wide attenuation range still may saturate below 3V3.");
 }
 
 void loop()
 {
-    potRaw.update();
-    potMv.update();
-
-    const auto raw = potRaw.state();
-    const auto mv = potMv.state();
-    if (!raw.status.valid || !mv.status.valid)
-    {
-        Serial.print("sample invalid  raw_valid=");
-        Serial.print(raw.status.valid ? 1 : 0);
-        Serial.print("  mv_valid=");
-        Serial.println(mv.status.valid ? 1 : 0);
-        delay(20);
-        return;
-    }
-
-    Serial.print("raw01=");
-    Serial.print(raw.raw01, 3);
-    Serial.print("  raw_centered=");
-    Serial.print(raw.centered, 3);
-    Serial.print("  mv01=");
-    Serial.print(mv.raw01, 3);
-    Serial.print("  mv_centered=");
-    Serial.println(mv.centered, 3);
+    Serial.print("raw_count=");
+    const int raw = rawReader();
+    const int mv = mvReader();
+    Serial.print(raw);
+    Serial.print("  calibrated_mV=");
+    Serial.println(mv);
 
     delay(20);
 }

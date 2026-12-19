@@ -29,8 +29,9 @@ const int kPotPin = 4;
 const int kPotPin = A0;
 #endif
 
-// Five stable positions: 0, 1, 2, 3, 4.
+// Use the wiring in example 01. This selector has five stable positions.
 auto modeKnob = makeSteppedPot<5>(kPotPin);
+static bool showedMode = false;
 
 static const char *modeName(int step)
 {
@@ -53,6 +54,9 @@ static const char *modeName(int step)
 
 void setup()
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+#endif
     Serial.begin(115200);
     delay(100);
 
@@ -68,19 +72,24 @@ void loop()
     const auto s = modeKnob.state();
     if (!s.status.valid)
     {
+        showedMode = false;
         Serial.println("sample invalid - mode unavailable");
         delay(20);
         return;
     }
 
-    if (s.changed)
+    if (!showedMode || s.changed)
     {
+        showedMode = true;
         Serial.print("mode=");
         Serial.print(s.step);
         Serial.print(" (");
         Serial.print(modeName(s.step));
         Serial.print(")  v01=");
-        Serial.println(s.v01, 3);
+        Serial.print(s.v01, 3);
+        // The sequence retains evidence of transitions between display polls.
+        Serial.print("  change_sequence=");
+        Serial.println(s.change_sequence);
     }
 
     delay(20);

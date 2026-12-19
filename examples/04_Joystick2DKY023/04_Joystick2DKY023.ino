@@ -20,8 +20,9 @@
 using namespace PotIO;
 
 #if defined(ARDUINO_ARCH_ESP32)
-// GPIO4/GPIO5 are used here because they are simple ADC-capable example pins
-// on ESP32-S3 boards. If your board routes ADC differently, change these pins.
+// Connect GND to GND, module supply to 3V3, VRX to GPIO4 and VRY to
+// GPIO5 on the ESP32-S3. Leave SW disconnected. This assumes a passive
+// KY-023 module. Keep both inputs within the board's ADC voltage limits.
 const int kPinX = 4;
 const int kPinY = 5;
 #elif defined(ARDUINO_ARCH_ESP8266)
@@ -32,18 +33,40 @@ const int kPinX = A0;
 const int kPinY = A1;
 #endif
 
-// RadialScaled means: ignore the small center wobble, then scale the remaining
-// movement so the joystick can still reach full output near the edge.
-auto joystick = makeJoystickKY023<>(kPinX, kPinY, Deadzone::RadialScaled, 0.12f);
+// Watch raw_x/raw_y while holding each end and while the stick is released.
+// Copy the low/center/high counts into the corresponding calibration.
+const PotCalib xCalibration{};
+const PotCalib yCalibration{};
+
+static Joystick2D<> makeJoystick()
+{
+    Joystick2D<>::Config config;
+    config.readX = ArduinoAnalogRead(kPinX);
+    config.readY = ArduinoAnalogRead(kPinY);
+    config.calX = xCalibration;
+    config.calY = yCalibration;
+    config.invert_y = false; // Set true if increasing Y should point the other way.
+    config.deadzone = Deadzone::RadialScaled; // Scale smoothly outside a round neutral region.
+    config.deadzone_size = 0.12f; // Tune from repeated returns to center.
+    config.geometry = JoystickGeometry::MagnitudeClamp; // Use Square for full diagonal axis travel.
+    return Joystick2D<>(config);
+}
+
+auto joystick = makeJoystick();
 
 void setup()
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
+#endif
     Serial.begin(115200);
     delay(100);
 
     Serial.println();
     Serial.println("PotIO 04 - Joystick2D KY-023");
     Serial.println("Move the joystick and watch x/y/magnitude/angle.");
+    Serial.println("For a simpler stick with assumed calibration, see AnalogStick in the README.");
 #if defined(ARDUINO_ARCH_ESP8266)
     Serial.println("ESP8266 note: most boards need an external ADC or another board for true two-axis joystick input.");
 #endif
@@ -61,7 +84,11 @@ void loop()
         return;
     }
 
-    Serial.print("x=");
+    Serial.print("raw_x=");
+    Serial.print(s.raw_x);
+    Serial.print("  raw_y=");
+    Serial.print(s.raw_y);
+    Serial.print("  x=");
     Serial.print(s.x, 3);
     Serial.print("  y=");
     Serial.print(s.y, 3);

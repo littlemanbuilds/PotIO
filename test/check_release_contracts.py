@@ -31,10 +31,10 @@ manifest = json.loads((root / 'library.json').read_text())
 compat = (root / 'src/PotIO_Compatibility.h').read_text()
 version_match = re.search(r'#define\s+POTIO_VERSION\s+"([^"]+)"', compat)
 version = version_match.group(1) if version_match else ''
-require(version == '1.2.0', 'POTIO_VERSION must be 1.2.0')
+require(version == '2.0.0', 'POTIO_VERSION must be 2.0.0')
 for macro, expected in [
-    ('POTIO_VERSION_MAJOR', '1'),
-    ('POTIO_VERSION_MINOR', '2'),
+    ('POTIO_VERSION_MAJOR', '2'),
+    ('POTIO_VERSION_MINOR', '0'),
     ('POTIO_VERSION_PATCH', '0'),
 ]:
     require(re.search(r'#define\s+' + macro + r'\s+' + re.escape(expected) + r'\b', compat),
@@ -61,10 +61,20 @@ require(len(examples) == 8, 'expected exactly eight public examples')
 require(examples == manifest_examples, 'library.json example list does not match public examples')
 
 readme = (root / 'README.md').read_text()
+require(f'**Current version:** v{version}' in readme, 'README current version mismatch')
+require(f'## Version history\n\nCurrent version:\n\n```text\n{version}\n```' in readme,
+        'README version history mismatch')
+changelog = (root / 'CHANGELOG.md').read_text()
+headings = re.findall(r'^## \[([^\]]+)\] - (?:Unreleased|\d{4}-\d{2}-\d{2})$', changelog, flags=re.M)
+require(bool(headings) and headings[0] == version and headings.count(version) == 1,
+        'CHANGELOG must begin with a single entry for the current version')
+require(f'# PotIO v{version} Release Checklist' in (root / 'RELEASE_CHECKLIST.md').read_text(),
+        'release checklist version mismatch')
 for heading in [
     '## Contents', '## Installation', "## Beginner's guide", '## The v1.1 validity model',
     '## Calibration', '## LinearPot', '## Joystick2D', '## ContinuousPot', '## SteppedPot',
-    '## Testing and validation', '## Migration from v1.0.0', '## Deliberate limitations', '## License'
+    '## Testing and validation', '## Physical qualification', '## Migration from v1.0.0',
+    '## Migration from v1.2.0 to v2.0.0', '## Deliberate limitations', '## License'
 ]:
     require(heading in readme, 'README missing section: ' + heading)
 for token in ['RawSample', 'SampleStatus', 'CalibrationPolicy::RequireValid', 'AxialScaled',
@@ -82,10 +92,16 @@ PotIO is released under the **MIT License**. See [LICENSE](LICENSE).
 
 Copyright © 2026 Darren Osborne.
 """), 'README final license tail does not match the documented license contract')
-require('development baseline' not in readme, 'README must describe the v1.2.0 release candidate, not a development baseline')
+require('development baseline' not in readme, 'README must describe the current version')
 beginner = readme.split("## Beginner's guide", 1)[1]
 require('```cpp\n#include <PotIO.h>\n#include <Arduino.h>\n' in beginner,
         'README beginner snippet must include PotIO.h before Arduino.h')
+
+keyword_rows = [line.split('\t') for line in (root / 'keywords.txt').read_text().splitlines()
+                if line and not line.startswith('#')]
+require(all(len(row) == 2 and row[1] in {'KEYWORD1', 'KEYWORD2', 'LITERAL1'} for row in keyword_rows),
+        'Arduino keywords must be tab separated')
+require(['supplied', 'KEYWORD2'] in keyword_rows, 'keywords.txt missing PotCalib::supplied')
 
 # Source and example documentation header checks.
 for path in sorted((root / 'src').rglob('*.h')) + sorted((root / 'examples').glob('*/*.ino')):
@@ -162,7 +178,10 @@ def inventory_errors(paths):
             findings.append('unwanted build/archive release file: ' + relative)
     return findings
 
-errors.extend(inventory_errors(inventory_paths(root)))
+public_paths = inventory_paths(root)
+expected_paths = (root / 'test/package_inventory.txt').read_text().splitlines()
+require(sorted(public_paths) == expected_paths, 'public files differ from package_inventory.txt')
+errors.extend(inventory_errors(public_paths))
 
 with tempfile.TemporaryDirectory(prefix='potio-release-inventory-') as temp_dir:
     package = Path(temp_dir) / 'PotIO'
@@ -182,7 +201,7 @@ if sys.argv[1:] != ['--package']:
     with tempfile.TemporaryDirectory(prefix='potio-package-check-') as temp_dir:
         package = Path(temp_dir) / 'PotIO'
         package.mkdir()
-        for relative in inventory_paths(root):
+        for relative in public_paths:
             source = root / relative
             destination = package / relative
             destination.parent.mkdir(parents=True, exist_ok=True)

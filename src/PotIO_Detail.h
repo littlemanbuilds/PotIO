@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <limits.h>
 #include <stdint.h>
 #include <math.h>
 
@@ -20,22 +21,30 @@ namespace PotIO
 {
     namespace detail
     {
+        /**
+         * @brief Check a reader maximum before narrowing it to the acquisition type.
+         *
+         * @tparam Value Type used by the reader or fallback declaration.
+         * @param value Candidate raw maximum.
+         * @return The maximum when representable by both int and uint16_t, otherwise zero.
+         */
+        template <typename Value>
+        constexpr int reader_full_scale(Value value) noexcept
+        {
+            return (value > 0 && value <= INT_MAX && static_cast<uintmax_t>(value) <= UINT16_MAX)
+                       ? static_cast<int>(value) : 0;
+        }
+
         template <typename T, typename = void>
         struct FullScale
         {
-            // Legacy readers use the configured fallback, with the same raw
-            // representation boundary as an explicit reader declaration.
-            static constexpr int value = (POTIO_DEFAULT_FULLSCALE > 0 && POTIO_DEFAULT_FULLSCALE <= UINT16_MAX)
-                                             ? static_cast<int>(POTIO_DEFAULT_FULLSCALE) : 0;
+            static constexpr int value = reader_full_scale(POTIO_DEFAULT_FULLSCALE);
         };
 
         template <typename T>
         struct FullScale<T, decltype((void)T::kFullScale, void())>
         {
-            // Validate the original declaration before converting: a wider unsigned
-            // full-scale must not wrap into an apparently valid int range.
-            static constexpr int value = (T::kFullScale > 0 && T::kFullScale <= UINT16_MAX)
-                                             ? static_cast<int>(T::kFullScale) : 0;
+            static constexpr int value = reader_full_scale(T::kFullScale);
         };
 
         /**
@@ -117,7 +126,7 @@ namespace PotIO
                 bounds.upper > static_cast<uint32_t>(fullscale))
                 return false;
             // Invalid permissive calibration is not an expected travel envelope.
-            return !calib.valid_centered_for(fullscale, min_span) ||
+            return !calib.supplied() || !calib.valid_centered_for(fullscale, min_span) ||
                    (bounds.lower <= calib.min && bounds.upper >= calib.max);
         }
 
@@ -187,11 +196,11 @@ namespace PotIO
          * @param calib Calibration to check.
          * @param fullscale Reader maximum raw value.
          * @param min_span Minimum raw span on each side of center.
-         * @return True for ordered, in-range calibration with sufficient spans.
+         * @return True for supplied, ordered, in-range calibration with sufficient spans.
          */
         inline bool calibration_valid(const PotCalib &calib, int fullscale, uint16_t min_span) noexcept
         {
-            return calib.valid_centered_for(fullscale, min_span);
+            return calib.supplied() && calib.valid_centered_for(fullscale, min_span);
         }
 
         /**
@@ -291,6 +300,25 @@ namespace PotIO
         }
 
         /**
+         * @brief Suppress one axis inside its deadzone and optionally rescale the remaining travel.
+         *
+         * @param value Centered axis value in [-1,1].
+         * @param size Deadzone fraction below one.
+         * @param scaled Whether to stretch the remaining travel back to full scale.
+         * @return Signed response, or zero inside the inclusive deadzone.
+         */
+        inline float axial_deadzone(float value, float size, bool scaled) noexcept
+        {
+            const float magnitude = fabs(value);
+            if (magnitude <= size)
+                return 0.f;
+            if (!scaled || size == 0.f)
+                return value;
+            const float remapped = (magnitude - size) / (1.f - size);
+            return (value < 0.f) ? -remapped : remapped;
+        }
+
+        /**
          * @brief Use a policy validation hook when one is available.
          *
          * @tparam Policy Policy type providing valid().
@@ -327,6 +355,67 @@ namespace PotIO
         {
             return policy_valid_impl(policy, 0);
         }
+
+        /**
+         * @brief Use legacy policies in place when their values cannot be copied back.
+         *
+         * Library-managed history still commits only after processing succeeds.
+         */
+        template <typename Policy, typename = void>
+        class PolicyTrial
+        {
+        public:
+            /**
+             * @brief Borrow a policy that cannot be copied and assigned.
+             *
+             * @param policy Stored policy.
+             */
+            explicit PolicyTrial(Policy &policy) noexcept : policy_(policy) {}
+
+            /**
+             * @brief Access the stored policy.
+             *
+             * @return Reference to the original policy.
+             */
+            Policy &value() noexcept { return policy_; }
+
+            /** @brief Leave the borrowed policy in place. */
+            void commit() noexcept {}
+
+        private:
+            Policy &policy_;
+        };
+
+        /**
+         * @brief Isolate changes to copyable policy values until processing succeeds.
+         */
+        template <typename Policy>
+        class PolicyTrial<Policy, decltype((void)Policy(*static_cast<const Policy *>(nullptr)),
+                                          (void)(*static_cast<Policy *>(nullptr) =
+                                                 *static_cast<const Policy *>(nullptr)))>
+        {
+        public:
+            /**
+             * @brief Copy the stored policy for one update attempt.
+             *
+             * @param policy Stored policy.
+             */
+            explicit PolicyTrial(Policy &policy) noexcept : stored_(policy), trial_(policy) {}
+
+            /**
+             * @brief Access the working policy copy.
+             *
+             * @return Reference to the policy whose changes are pending.
+             */
+            Policy &value() noexcept { return trial_; }
+
+            /** @brief Store policy changes after the update has succeeded. */
+            void commit() noexcept { stored_ = trial_; }
+
+        private:
+            Policy &stored_;
+            Policy trial_;
+        };
 
         /**
          * @brief Record failure while retaining the last successful acquisition identity.
@@ -370,15 +459,16 @@ namespace PotIO
         }
 
         /**
-         * @brief Compare stored calibration coordinates exactly.
+         * @brief Compare calibration coordinates and whether they were supplied.
          *
          * @param a First calibration.
          * @param b Second calibration.
-         * @return True when all three raw coordinates match.
+         * @return True when the coordinates and supplied status match.
          */
         inline bool calib_equal(const PotCalib &a, const PotCalib &b) noexcept
         {
-            return a.min == b.min && a.center == b.center && a.max == b.max;
+            return a.min == b.min && a.center == b.center && a.max == b.max &&
+                   a.supplied() == b.supplied();
         }
 
     } ///< namespace detail

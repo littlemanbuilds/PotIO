@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <limits.h>
 #include <stdint.h>
 
 #include "PotIO_Compatibility.h"
@@ -21,6 +22,36 @@
 
 namespace PotIO
 {
+    /**
+     * @brief Initialize an ESP32 ADC channel and set its attenuation after Arduino startup.
+     *
+     * @param pin ADC pin in Arduino numbering.
+     * @param attn_db Requested attenuation (0, 3, 6 or 11 dB).
+     */
+    inline void setEsp32PinAttenuation(uint8_t pin, int attn_db) noexcept;
+
+#if defined(ARDUINO_ARCH_ESP32)
+    namespace detail
+    {
+        /**
+         * @brief Convert a requested attenuation to the Arduino ESP32 setting.
+         *
+         * @param db Requested attenuation in dB.
+         * @return Corresponding supported attenuation.
+         */
+        inline adc_attenuation_t esp32_attenuation(int db) noexcept
+        {
+            if (db >= 11)
+                return ADC_11db;
+            if (db >= 6)
+                return ADC_6db;
+            if (db >= 3)
+                return ADC_2_5db;
+            return ADC_0db;
+        }
+    } ///< namespace detail
+#endif
+
     /**
      * @brief Reader adapter around Arduino analogRead().
      *
@@ -44,18 +75,46 @@ namespace PotIO
         explicit ArduinoAnalogRead(uint8_t p = 0) noexcept : pin(p) {}
 
         /**
+         * @brief Select an ESP32 pin attenuation to apply before the first reported reading.
+         *
+         * @param p ADC pin in Arduino numbering.
+         * @param attenuation_db Requested attenuation, or a negative value to keep the current setting.
+         */
+        ArduinoAnalogRead(uint8_t p, int attenuation_db) noexcept
+            : pin(p)
+        {
+#if defined(ARDUINO_ARCH_ESP32)
+            pending_attenuation_ = attenuation_db;
+#else
+            (void)attenuation_db;
+#endif
+        }
+
+        /**
          * @brief Perform a raw ADC read.
          *
-         * @return int Raw ADC value.
+         * @return Raw ADC value, or a negative reader failure outside Arduino builds.
          */
         int operator()() const noexcept
         {
 #if defined(ARDUINO)
+#if defined(ARDUINO_ARCH_ESP32)
+            if (pending_attenuation_ >= 0)
+            {
+                setEsp32PinAttenuation(pin, pending_attenuation_);
+                pending_attenuation_ = -1;
+            }
+#endif
             return static_cast<int>(::analogRead(pin));
 #else
-            return 0;
+            return -1;
 #endif
         }
+
+#if defined(ARDUINO_ARCH_ESP32)
+    private:
+        mutable int pending_attenuation_{-1};
+#endif
     };
 
 #if defined(ARDUINO_ARCH_ESP32)
@@ -63,8 +122,8 @@ namespace PotIO
      * @brief ESP32 reader adapter returning millivolts via analogReadMilliVolts().
      *
      * @details
-     * This adapter is intentionally ESP32-only because analogReadMilliVolts()
-     * is provided by the ESP32 Arduino core, not by generic Arduino cores.
+     * Configure common attenuation in the application before reading. The ESP32
+     * core uses that setting when creating its millivolt calibration handle.
      *
      * @tparam FullScaleMv Full-scale in mV (used as kFullScale for calibration).
      */
@@ -84,17 +143,18 @@ namespace PotIO
         /**
          * @brief Perform an ADC read in millivolts.
          *
-         * @return int ADC value in mV.
+         * @return ADC value in mV, or a negative failure if it cannot fit in int.
          */
         int operator()() const noexcept
         {
-            return static_cast<int>(::analogReadMilliVolts(pin));
+            const uint32_t mv = ::analogReadMilliVolts(pin);
+            return mv > static_cast<uint32_t>(INT_MAX) ? -1 : static_cast<int>(mv);
         }
     };
 #endif
 
     /**
-     * @brief Set ESP32 ADC pin attenuation (Arduino core; no-op elsewhere).
+     * @brief Prime an ESP32 ADC channel, then apply its pin attenuation (no-op elsewhere).
      *
      * @param pin ADC pin.
      * @param attn_db Attenuation in dB (0, 3, 6, 11 typical).
@@ -102,15 +162,10 @@ namespace PotIO
     inline void setEsp32PinAttenuation(uint8_t pin, int attn_db) noexcept
     {
 #if defined(ARDUINO_ARCH_ESP32)
-        adc_attenuation_t attn = ADC_0db;
-        if (attn_db >= 11)
-            attn = ADC_11db;
-        else if (attn_db >= 6)
-            attn = ADC_6db;
-        else if (attn_db >= 3)
-            attn = ADC_2_5db;
-
-        ::analogSetPinAttenuation(pin, attn);
+        // Arduino-ESP32 3.3.8 ignores per-pin attenuation before the first read
+        // has attached the ADC channel. The priming conversion is discarded.
+        (void)::analogRead(pin);
+        ::analogSetPinAttenuation(pin, detail::esp32_attenuation(attn_db));
 #else
         (void)pin;
         (void)attn_db;

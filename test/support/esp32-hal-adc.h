@@ -7,8 +7,16 @@ typedef enum
     ADC_6db = 2,
     ADC_11db = 3
 } adc_attenuation_t;
+extern void (*potIOAttenuation)(int pin, adc_attenuation_t attn);
+
+inline void analogSetAttenuation(adc_attenuation_t attn)
+{
+    if (potIOAttenuation)
+        potIOAttenuation(-1, attn);
+}
+
 inline void analogSetPinAttenuation(std::uint8_t pin, adc_attenuation_t attn)
 {
-    (void)pin;
-    (void)attn;
+    if (potIOAttenuation)
+        potIOAttenuation(pin, attn);
 }

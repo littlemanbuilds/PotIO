@@ -16,14 +16,22 @@ static constexpr uint8_t kPin = 4;
 static constexpr uint8_t kPin = A0;
 #endif
 
-auto potioPortablePot = PotIO::makePotAnalog(kPin);
+using namespace PotIO;
+
+auto linear = makePotAnalog(kPin);
+auto cyclic = makeKnobSmooth(kPin);
+auto selector = makeSteppedPot<5>(kPin);
+AnalogStick stick(kPin, kPin);
 
 void setup()
 {
-    potioPortablePot.update();
+    cyclic.resynchronizeTurns();
 }
 
 void loop()
 {
-    potioPortablePot.update();
+    linear.update();
+    cyclic.update();
+    selector.update();
+    stick.update();
 }

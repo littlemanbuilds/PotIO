@@ -33,14 +33,17 @@ const int kPotPin = 4;
 const int kPotPin = A0;
 #endif
 
-// The factory creates a LinearPot using Arduino analogRead().
-// By default PotIO assumes ESP32-style 12-bit ADC on ESP32 and 10-bit ADC on
-// classic Arduino boards. If your board uses a different ADC resolution, define
-// POTIO_ARDUINO_ADC_FULLSCALE before including PotIO.h or use a custom reader.
+// Connect the wiper to GPIO4, one outer terminal to 3V3 and the other to GND
+// on the ESP32-S3. This example assumes the ADC range. Use example 02 to
+// measure the endpoints and center of your own pot.
+// Follow the README's ESP32-S3 ADC startup precautions when powering the control.
 auto pot = makePotAnalog(kPotPin);
 
 void setup()
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+#endif
     Serial.begin(115200);
     delay(100);
 
@@ -51,8 +54,8 @@ void setup()
 
 void loop()
 {
-    // update() reads the ADC once, maps it, and stores a complete latest state.
-    // There are no hidden delays inside PotIO.
+    // The first update initializes the ESP32 ADC channel. Later updates use
+    // one reading each and store a complete latest state.
     pot.update();
 
     const auto s = pot.state();

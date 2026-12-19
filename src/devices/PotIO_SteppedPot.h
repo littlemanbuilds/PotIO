@@ -84,7 +84,15 @@ namespace PotIO
          *
          * @param fn Millisecond clock, or nullptr for Arduino millis() (zero on a host).
          */
-        void setTimeSource(TimeFn fn) noexcept { time_fn_ = fn; }
+        void setTimeSource(TimeFn fn) noexcept
+        {
+            if (time_fn_ == fn)
+                return;
+            time_fn_ = fn;
+            dt_ = detail::DtState{};
+            detail::mark_failure(st_.status, ReadError::NoSample, false, QualityNone);
+            st_.changed = false;
+        }
 
         /** @brief Update using the configured/default time source. */
         void update() noexcept { update(detail::time_now_ms(time_fn_)); }
@@ -140,14 +148,16 @@ namespace PotIO
 
             const float v01_in = detail::map_raw_to_01(sample.raw, cfg_.calib, fs_, calibration_ok);
             float v01 = v01_in;
+            detail::PolicyTrial<Filter> filter(cfg_.filter);
             if (has_processing_sample_)
-                v01 = cfg_.filter(filtered_v01_, v01_in);
+                v01 = filter.value()(filtered_v01_, v01_in);
             if (!detail::finite_float(v01))
             {
                 fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
                 return;
             }
 
+            filter.commit();
             filtered_v01_ = clamp01(v01);
             has_processing_sample_ = true;
 
@@ -207,6 +217,8 @@ namespace PotIO
                                              cfg_.min_calibration_span != c.min_calibration_span;
             cfg_ = c;
             precompute_();
+            detail::mark_failure(st_.status, ReadError::NoSample, false, QualityNone);
+            st_.changed = false;
             if (reset_state)
                 resetState();
             else if (calibration_changed)

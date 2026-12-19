@@ -10,8 +10,9 @@
  *
  * ContinuousPot is for controls where crossing the 0/1 boundary should be
  * treated as moving into the next turn. It can feel like a jog wheel or rotary
- * control, but the hardware still matters: a normal potentiometer is not truly
- * endless unless the physical signal is cyclic.
+ * control. Use a cyclic analog position sensor whose voltage returns across
+ * the phase seam each revolution. A limited-travel mechanical pot cannot
+ * qualify wrap tracking.
  */
 
 #include <PotIO.h>
@@ -38,12 +39,16 @@ static int32_t lastTurns = 0;
 
 void setup()
 {
+#if defined(ARDUINO_ARCH_ESP32)
+    analogReadResolution(12);
+#endif
     Serial.begin(115200);
     delay(100);
 
     Serial.println();
     Serial.println("PotIO 03 - ContinuousPot advanced");
     Serial.println("Watch phase, turns, and unwrapped angle.");
+    Serial.println("Use an endless cyclic sensor and turn it slowly to observe the seam.");
     Serial.println();
     Serial.println("Other useful presets:");
     Serial.println("  makeKnobSmooth(pin)");
@@ -52,6 +57,13 @@ void setup()
 
 void loop()
 {
+    // Send r only at a known reference. This demonstration labels that turn zero.
+    if (Serial.available() > 0 && Serial.read() == 'r')
+    {
+        knob.resynchronizeTurns(0);
+        lastTurns = 0;
+    }
+
     knob.update();
     const auto s = knob.state();
 
@@ -59,11 +71,8 @@ void loop()
     {
         Serial.println("sample invalid - output unavailable; previous values retained");
 
-        // A discontinuity means PotIO can no longer prove the turn count. This
-        // demo re-arms from the last known count; a real machine may need to
-        // re-home or restore a known reference instead.
         if (s.status.error == ReadError::Discontinuity)
-            knob.resynchronizeTurns(s.turns);
+            Serial.println("Turns uncertain. Return to a known reference, then send r to seed turn zero.");
 
         delay(20);
         return;
@@ -84,7 +93,7 @@ void loop()
     Serial.print("  centered=");
     Serial.print(s.centered, 3);
     Serial.print("  turns=");
-    Serial.print(knob.turns_raw(), 0);
+    Serial.print(static_cast<long>(turns));
     Serial.print("  angle_deg=");
     Serial.println(knob.angleUnwrappedDeg(), 1);
 

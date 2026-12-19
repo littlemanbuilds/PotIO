@@ -49,7 +49,7 @@ namespace PotIO
             Filter filter{};                                                            ///< Filter instance.
             Rate rate{};                                                                ///< Rate limiter instance.
             Shaper shape{};                                                             ///< Response shaper.
-            float wrap_hyst{0.05f};                                                     ///< Edge region used for wrap recognition [0,0.45].
+            float wrap_hyst{0.05f};                                                     ///< Legacy setting, still validated in [0,0.45].
             float max_phase_delta{0.45f};                                               ///< Maximum plausible shortest phase delta per sample.
             float max_turns_per_s{8.0f};                                                ///< Maximum plausible velocity; also bounds the unambiguous sample interval.
             float max_dt_s{0.5f};                                                       ///< Largest accepted processing gap in seconds.
@@ -87,8 +87,18 @@ namespace PotIO
          * @brief Select the clock used by update().
          *
          * @param fn Millisecond clock, or nullptr for Arduino millis() (zero on a host).
+         * @note A seeded tracker needs explicit resynchronization after a clock change.
          */
-        void setTimeSource(TimeFn fn) noexcept { time_fn_ = fn; }
+        void setTimeSource(TimeFn fn) noexcept
+        {
+            if (time_fn_ == fn)
+                return;
+            time_fn_ = fn;
+            dt_ = detail::DtState{};
+            detail::mark_failure(st_.status, ReadError::NoSample, false, QualityNone);
+            // Timestamps on different clocks cannot bound motion across the change.
+            invalidateTurns_();
+        }
 
         /** @brief Update using the configured/default time source. */
         void update() noexcept { update(detail::time_now_ms(time_fn_)); }
@@ -142,17 +152,18 @@ namespace PotIO
             }
 
             const float phase = detail::map_raw_to_01(sample.raw, cfg_.calib, fs_, calibration_ok);
-            if (!wrap_sample_plausible_(phase, now_ms))
+            int32_t candidate_turns = turns_;
+            if (!track_phase_(phase, now_ms, candidate_turns))
             {
-                turns_valid_ = false;
-                st_.turns_valid = false;
+                invalidateTurns_();
                 fail_(ReadError::Discontinuity, calibration_ok, quality);
                 return;
             }
 
-            accumulate_wrap_(phase, now_ms);
-
-            const float shaped = cfg_.shape(detail::to_centered(phase));
+            detail::PolicyTrial<Shaper> shape(cfg_.shape);
+            detail::PolicyTrial<Filter> filter(cfg_.filter);
+            detail::PolicyTrial<Rate> rate(cfg_.rate);
+            const float shaped = shape.value()(detail::to_centered(phase));
             if (!detail::finite_float(shaped))
             {
                 fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
@@ -163,13 +174,13 @@ namespace PotIO
             float output = shaped;
             if (has_processing_sample_)
             {
-                filtered = cfg_.filter(filtered_centered_, shaped);
+                filtered = filter.value()(filtered_centered_, shaped);
                 if (!detail::finite_float(filtered))
                 {
                     fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
                     return;
                 }
-                output = cfg_.rate(st_.centered, filtered, dt_s);
+                output = rate.value()(st_.centered, filtered, dt_s);
                 if (!detail::finite_float(output))
                 {
                     fail_(ReadError::InvalidConfiguration, calibration_ok, quality);
@@ -177,8 +188,18 @@ namespace PotIO
                 }
             }
 
+            shape.commit();
+            filter.commit();
+            rate.commit();
             filtered_centered_ = clamp11(filtered);
             has_processing_sample_ = true;
+
+            // Commit phase and turn tracking only after every processing stage succeeds.
+            last_phase01_ = phase;
+            last_phase_ms_ = now_ms;
+            has_last_phase_ = true;
+            turns_ = candidate_turns;
+            turns_valid_ = true;
 
             st_.raw = static_cast<uint16_t>(sample.raw);
             st_.phase01 = clamp01(phase);
@@ -279,6 +300,7 @@ namespace PotIO
          *
          * @param c New configuration bundle.
          * @param reset_state Clear public state, turn count, and processing history.
+         * @note Changing calibration on a seeded tracker requires explicit resynchronization.
          */
         void setConfig(const Config &c, bool reset_state = false) noexcept
         {
@@ -287,12 +309,15 @@ namespace PotIO
                                              cfg_.min_calibration_span != c.min_calibration_span;
             cfg_ = c;
             precompute_();
+            detail::mark_failure(st_.status, ReadError::NoSample, false, QualityNone);
             if (reset_state)
                 resetState();
             else if (calibration_changed)
             {
                 reset_processing_();
-                resynchronizeTurns(turns_);
+                // The old phase belongs to a different calibration. Keep the
+                // reference latched until the application supplies a known count.
+                invalidateTurns_();
             }
         }
 
@@ -315,8 +340,7 @@ namespace PotIO
         {
             turns_ = known_turns;
             st_.turns = known_turns;
-            turns_valid_ = false;
-            st_.turns_valid = false;
+            invalidateTurns_();
             last_phase01_ = 0.f;
             last_phase_ms_ = 0u;
             has_last_phase_ = false;
@@ -343,6 +367,13 @@ namespace PotIO
         POTIO_NODISCARD int fullScale() const noexcept { return fs_; }
 
     private:
+        /** @brief Withdraw turn validity while retaining the last accepted phase reference. */
+        void invalidateTurns_() noexcept
+        {
+            turns_valid_ = false;
+            st_.turns_valid = false;
+        }
+
         /**
          * @brief Cache the reader range, substituting one for an invalid declaration.
          * Invalid declarations still cause update() to reject the configuration.
@@ -382,24 +413,25 @@ namespace PotIO
         }
 
         /**
-         * @brief Check phase displacement and time since the last accepted tracking sample.
+         * @brief Compute the next turn count from the unique plausible phase displacement.
          *
          * @param phase Candidate calibrated phase in [0,1].
          * @param now_ms Current millisecond timestamp.
+         * @param candidate_turns Current count on entry, updated only for a safe crossing.
          * @return True for an initial seed or an unambiguous displacement within configured speed/delta bounds.
          */
-        bool wrap_sample_plausible_(float phase, uint32_t now_ms) const noexcept
+        bool track_phase_(float phase, uint32_t now_ms, int32_t &candidate_turns) const noexcept
         {
             if (!has_last_phase_)
                 return true;
             if (!turns_valid_)
                 return false;
 
-            float delta = phase - last_phase01_;
-            if (delta > 0.5f)
-                delta -= 1.0f;
-            else if (delta < -0.5f)
-                delta += 1.0f;
+            const float direct_delta = phase - last_phase01_;
+            // Use one displacement for both validation and counting. An edge band
+            // cannot distinguish a seam crossing from ordinary movement.
+            const int crossing = direct_delta < -0.5f ? 1 : (direct_delta > 0.5f ? -1 : 0);
+            const float delta = direct_delta + static_cast<float>(crossing);
 
             const float abs_delta = fabs(delta);
             if (abs_delta > cfg_.max_phase_delta)
@@ -411,46 +443,17 @@ namespace PotIO
             // accidentally shorten this interval.
             const uint32_t elapsed_ms = now_ms - last_phase_ms_;
             const float elapsed_s = 0.001f * static_cast<float>(elapsed_ms);
-            if (elapsed_s > kEps)
-            {
-                if ((cfg_.max_turns_per_s * elapsed_s) >= 0.5f)
-                    return false;
-                if ((abs_delta / elapsed_s) > cfg_.max_turns_per_s)
-                    return false;
-            }
+            // The millisecond clock has no elapsed-time evidence within one tick.
+            // Zero displacement can still be accepted, even at the 0/1 seam.
+            const float allowed = cfg_.max_turns_per_s * elapsed_s;
+            if (allowed >= 0.5f || abs_delta > allowed)
+                return false;
+            if ((crossing > 0 && candidate_turns == INT32_MAX) ||
+                (crossing < 0 && candidate_turns == INT32_MIN))
+                return false;
+
+            candidate_turns += static_cast<int32_t>(crossing);
             return true;
-        }
-
-        /**
-         * @brief Seed tracking or count a crossing between opposite hysteresis edge regions.
-         *
-         * @param phase Phase already accepted by wrap_sample_plausible_().
-         * @param now_ms Timestamp to retain as the tracking reference.
-         */
-        void accumulate_wrap_(float phase, uint32_t now_ms) noexcept
-        {
-            if (!has_last_phase_)
-            {
-                last_phase01_ = phase;
-                last_phase_ms_ = now_ms;
-                has_last_phase_ = true;
-                turns_valid_ = true;
-                return;
-            }
-
-            const float h = cfg_.wrap_hyst;
-            const bool was_high = last_phase01_ > (1.f - h);
-            const bool was_low = last_phase01_ < h;
-            const bool is_high = phase > (1.f - h);
-            const bool is_low = phase < h;
-
-            if (was_high && is_low)
-                ++turns_;
-            else if (was_low && is_high)
-                --turns_;
-
-            last_phase01_ = phase;
-            last_phase_ms_ = now_ms;
         }
 
         /**

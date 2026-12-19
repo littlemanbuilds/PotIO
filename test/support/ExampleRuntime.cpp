@@ -9,5 +9,9 @@
  * @copyright Copyright © 2026 Little Man Builds
  */
 #include <Arduino.h>
+#include <esp32-hal-adc.h>
+
 PotIOSerialMock Serial;
 int (*potIOAnalogInput)() = nullptr;
+std::uint32_t (*potIOMillivoltInput)() = nullptr;
+void (*potIOAttenuation)(int, adc_attenuation_t) = nullptr;

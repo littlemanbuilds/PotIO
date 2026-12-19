@@ -50,7 +50,7 @@ namespace PotIO
     enum class ReadError : uint8_t
     {
         None = 0,             ///< The latest update completed successfully.
-        NoSample,             ///< No successful sample has been acquired yet.
+        NoSample,             ///< Awaiting a sample under the current configuration and clock.
         ReaderFailure,        ///< Reader explicitly reported failure or returned a negative value.
         OutOfRange,           ///< Reader returned a value outside the declared ADC range.
         CalibrationInvalid,   ///< Strict calibration policy rejected the configured calibration.
@@ -67,7 +67,7 @@ namespace PotIO
     enum QualityFlag : uint16_t
     {
         QualityNone = 0u,                    ///< No quality warning is active.
-        QualityCalibrationFallback = 1u << 0 ///< Invalid calibration was ignored in permissive mode.
+        QualityCalibrationFallback = 1u << 0 ///< Missing or invalid calibration used full-scale mapping.
     };
 
     /**
@@ -145,13 +145,13 @@ namespace PotIO
      * @details
      * Output values are retained across invalid updates. Always check `valid`
      * before treating the current frame as a fresh control input.
-     * `sample_ms` and `sequence` refer only to successful acquisitions.
+     * `sample_ms` and `sequence` refer only to fully accepted samples.
      */
     struct SampleStatus
     {
         bool valid{false};                    ///< True when the latest update produced a new valid sample.
         bool has_value{false};                ///< True after at least one valid sample has been retained.
-        bool calibration_valid{false};        ///< True when configured calibration is valid for the reader range.
+        bool calibration_valid{false};        ///< True when supplied coordinates are valid for the reader range.
         ReadError error{ReadError::NoSample}; ///< Status of the latest update attempt.
         uint16_t quality{QualityNone};        ///< Bitwise OR of QualityFlag values.
         uint32_t sample_ms{0};                ///< Timestamp of the most recent successful sample.
@@ -180,7 +180,19 @@ namespace PotIO
          * @param max_ Raw upper endpoint.
          */
         PotCalib(uint16_t min_, uint16_t center_, uint16_t max_) noexcept
-            : min{min_}, center{center_}, max{max_} {}
+            : min{min_}, center{center_}, max{max_}, supplied_{true} {}
+
+        /**
+         * @brief Distinguish application-supplied values from untouched defaults.
+         *
+         * @return True for three-argument construction or coordinates edited away from defaults.
+         */
+        POTIO_NODISCARD bool supplied() const noexcept
+        {
+            return supplied_ || min != 0u ||
+                   center != static_cast<uint16_t>(POTIO_DEFAULT_FULLSCALE / 2) ||
+                   max != static_cast<uint16_t>(POTIO_DEFAULT_FULLSCALE);
+        }
 
         /**
          * @brief Check endpoint ordering alone.
@@ -210,7 +222,7 @@ namespace PotIO
         {
             if (fullscale <= 0 || !valid_centered())
                 return false;
-            if (static_cast<int>(max) > fullscale)
+            if (static_cast<uint32_t>(max) > static_cast<uint32_t>(fullscale))
                 return false;
 
             const uint32_t low_span = static_cast<uint32_t>(center) - static_cast<uint32_t>(min);
@@ -218,6 +230,9 @@ namespace PotIO
             return low_span >= static_cast<uint32_t>(min_span) &&
                    high_span >= static_cast<uint32_t>(min_span);
         }
+
+    private:
+        bool supplied_{false}; ///< Three-argument construction explicitly supplies even default coordinates.
     };
 
     /**
@@ -226,7 +241,7 @@ namespace PotIO
     enum class CalibrationPolicy : uint8_t
     {
         PermissiveDefault, ///< Fall back to declared reader full-scale and set a quality flag.
-        RequireValid       ///< Reject the update until a valid centered calibration is configured.
+        RequireValid       ///< Require supplied, numerically valid centered calibration.
     };
 
     /**
@@ -249,7 +264,7 @@ namespace PotIO
     };
 
     /**
-     * @brief Geometry applied after joystick deadzone processing.
+     * @brief Geometry applied before shaping and enforced again on the final joystick output.
      */
     enum class JoystickGeometry : uint8_t
     {

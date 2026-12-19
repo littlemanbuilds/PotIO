@@ -22,4 +22,4 @@ namespace MiniTest
 }
 
 #define CHECK(expr) do { ++MiniTest::assertions; if (!(expr)) MiniTest::fail(#expr, __FILE__, __LINE__); } while (0)
-#define CHECK_NEAR(a,b,eps) do { ++MiniTest::assertions; const double _a=(a), _b=(b); if (std::fabs(_a-_b) > (eps)) MiniTest::fail(#a " ~= " #b, __FILE__, __LINE__); } while (0)
+#define CHECK_NEAR(a,b,eps) do { ++MiniTest::assertions; const double _a=(a), _b=(b); if (!(std::fabs(_a-_b) <= (eps))) MiniTest::fail(#a " ~= " #b, __FILE__, __LINE__); } while (0)
